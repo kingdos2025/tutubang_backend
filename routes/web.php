@@ -187,11 +187,40 @@ Route::get('/_probe/worker', function () {
     $logFile = $base.'/storage/logs/queue-worker.log';
     $log = @file_get_contents($logFile) ?: '(日志不存在)';
 
+    // 分步诊断：8.2 CLI 能否跑内联代码、能否解析该脚本文件
+    $diag = [];
+
+    $o1 = [];
+    $c1 = 0;
+    @exec('/usr/bin/php -r "echo \"INLINE_OK_\".PHP_VERSION;" 2>&1', $o1, $c1);
+    $diag[] = ['inline', 'exit' => $c1, 'out' => implode(' | ', $o1)];
+
+    $o2 = [];
+    $c2 = 0;
+    @exec('/usr/bin/php -l '.escapeshellarg($script).' 2>&1', $o2, $c2);
+    $diag[] = ['lint', 'exit' => $c2, 'out' => implode(' | ', $o2)];
+
+    $o3 = [];
+    $c3 = 0;
+    @exec('/usr/bin/php -r "echo @file_put_contents(\''.escapeshellarg('/tmp/wtest.txt').'\',\'X\'); echo file_exists(\''.escapeshellarg('/tmp/wtest.txt').'\')?\'WRITABLE\':\'NOT\';" 2>&1', $o3, $c3);
+    $diag[] = ['write_tmp', 'exit' => $c3, 'out' => implode(' | ', $o3)];
+
+    $o4 = [];
+    $c4 = 0;
+    @exec('/usr/bin/php -r "echo function_exists(\'proc_open\')?\'PO_OK\':\'PO_MISSING\';" 2>&1', $o4, $c4);
+    $diag[] = ['proc_open_82', 'exit' => $c4, 'out' => implode(' | ', $o4)];
+
+    $o5 = [];
+    $c5 = 0;
+    @exec('/usr/bin/php -r "echo ini_get(\'disable_functions\');" 2>&1', $o5, $c5);
+    $diag[] = ['disable_functions_82', 'exit' => $c5, 'out' => implode(' | ', $o5)];
+
     return response()->json([
         'ok' => true,
         'exit' => $code,
         'stdout' => implode("\n", array_slice($out, 0, 20)),
         'worker_log' => implode("\n", array_slice(explode("\n", $log), -25)),
+        'diag' => $diag,
         'pending' => (function () {
             try {
                 return \Illuminate\Support\Facades\DB::table('jobs')->count();
