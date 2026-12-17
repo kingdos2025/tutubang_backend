@@ -140,3 +140,37 @@ Route::get('/_probe/phpcli', function () {
         'disable_functions' => array_map('trim', explode(',', (string) ini_get('disable_functions'))),
     ]);
 });
+
+Route::get('/_probe/artisan', function () {
+    // 用各 PHP CLI 实际执行 artisan，验证兼容性（cron 走的是 /usr/bin/php = 8.2）
+    $base = base_path();
+    $bins = ['/usr/bin/php', '/opt/alt/php83/usr/bin/php'];
+
+    $results = [];
+    foreach ($bins as $bin) {
+        $out = [];
+        $code = 0;
+        @exec($bin.' artisan --version 2>&1', $out, $code);
+        $results[] = [
+            'bin' => $bin,
+            'exit' => $code,
+            'output' => implode("\n", array_slice($out, 0, 6)),
+        ];
+    }
+
+    // 同时验证 queue:work 能否用 8.2 拉起
+    $out2 = [];
+    $code2 = 0;
+    @exec('/usr/bin/php artisan queue:work --stop-when-empty --tries=1 --timeout=60 2>&1', $out2, $code2);
+    $results[] = [
+        'bin' => '/usr/bin/php (queue:work 测试)',
+        'exit' => $code2,
+        'output' => implode("\n", array_slice($out2, 0, 10)),
+    ];
+
+    return response()->json([
+        'ok' => true,
+        'base_path' => $base,
+        'results' => $results,
+    ]);
+});
