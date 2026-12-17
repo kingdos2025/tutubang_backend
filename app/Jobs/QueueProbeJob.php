@@ -26,25 +26,25 @@ class QueueProbeJob implements ShouldQueue
     public string $tag;
 
     /**
-     * 触发时的连接名。
+     * 触发时使用的队列连接名（注意不要与 Queueable 的 $connection 冲突）。
      */
-    public string $connection;
+    public string $driverName;
 
     /**
      * 触发端的进程 ID。
      */
-    public string $pid;
+    public string $triggerPid;
 
     /**
      * @param  string  $tag  本次探针的标识
-     * @param  string  $connection  触发时使用的队列连接名
-     * @param  string  $pid  触发端进程 ID
+     * @param  string  $driverName  触发时使用的队列连接名
+     * @param  string  $triggerPid  触发端进程 ID
      */
-    public function __construct(string $tag, string $connection = 'unknown', string $pid = '')
+    public function __construct(string $tag, string $driverName = 'unknown', string $triggerPid = '')
     {
         $this->tag = $tag;
-        $this->connection = $connection;
-        $this->pid = $pid;
+        $this->driverName = $driverName;
+        $this->triggerPid = $triggerPid;
     }
 
     /**
@@ -53,14 +53,14 @@ class QueueProbeJob implements ShouldQueue
     public function handle(): void
     {
         $stamp = now()->toDateTimeString();
-        $workerPid = getmypid();
+        $workerPid = (string) getmypid();
 
         $line = sprintf(
-            '[%s] tag=%s connection=%s trigger_pid=%s worker_pid=%s',
+            '[%s] tag=%s driver=%s trigger_pid=%s worker_pid=%s',
             $stamp,
             $this->tag,
-            $this->connection,
-            $this->pid,
+            $this->driverName,
+            $this->triggerPid,
             $workerPid,
         );
 
@@ -70,9 +70,9 @@ class QueueProbeJob implements ShouldQueue
         try {
             DB::table('queue_probe_logs')->insert([
                 'tag' => $this->tag,
-                'connection' => $this->connection,
-                'trigger_pid' => $this->pid,
-                'worker_pid' => (string) $workerPid,
+                'connection' => $this->driverName,
+                'trigger_pid' => $this->triggerPid,
+                'worker_pid' => $workerPid,
                 'executed_at' => $stamp,
                 'created_at' => now(),
                 'updated_at' => now(),
