@@ -8,10 +8,13 @@
  *  - hPanel 强制拼接的前缀是 /usr/bin/php（PHP 8.2），而本项目要求 PHP >= 8.3，
  *    直接用 8.2 跑 artisan 会被 Composer 的 platform check 拒绝（exit 255）。
  *
- * 因此：cron 用 hPanel 的默认前缀启动本脚本（8.2 即可，脚本本身不加载
- * Composer autoload），脚本内部再切换到 PHP 8.3 去真正执行 queue:work。
+ * 因此：cron 用 hPanel 的默认前缀启动本脚本（8.2 即可），脚本内部再切换到
+ * PHP 8.3 去真正执行 queue:work。
  *
- * hPanel 的 PHP 模式会自动拼接「/usr/bin/php /home/u170293641/」，所以命令填相对路径：
+ * 注意：Hostinger 的 CLI 环境禁用了 exec / shell_exec / system，
+ * 所以本脚本一律使用 proc_open（未被禁用）。
+ *
+ * hPanel 的 PHP 模式会自动拼接「/usr/bin/php /home/u170293641/」，命令填相对路径：
  *   domains/<domain>/public_html/queue-worker.php
  *
  * 执行策略：
@@ -28,6 +31,38 @@ chdir($base) || exit(1);
 $logFile = $base.'/storage/logs/queue-worker.log';
 
 @mkdir(dirname($logFile), 0755, true);
+
+/**
+ * 用 proc_open 执行一条命令并返回其标准输出。
+ *
+ * Hostinger CLI 禁用了 exec/shell_exec/system，只能走 proc_open。
+ */
+$run = function (string $command, string $cwd = null): array {
+    $descriptors = [
+        0 => ['file', '/dev/null', 'r'],
+        1 => ['pipe', 'w'],
+        2 => ['pipe', 'w'],
+    ];
+
+    $process = @proc_open($command, $descriptors, $pipes, $cwd);
+
+    if (! is_resource($process)) {
+        return ['exit' => -1, 'output' => 'proc_open failed'];
+    }
+
+    $stdout = stream_get_contents($pipes[1]) ?: '';
+    $stderr = stream_get_contents($pipes[2]) ?: '';
+
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+
+    $exit = proc_close($process);
+
+    return [
+        'exit' => $exit,
+        'output' => trim($stdout).($stderr !== '' ? "\n".trim($stderr) : ''),
+    ];
+};
 
 $trace = [];
 $trace[] = '['.date('Y-m-d H:i:s').'] launcher php='.PHP_VERSION.' bin='.PHP_BINARY;
@@ -49,11 +84,10 @@ if (! str_starts_with(PHP_VERSION, '8.3')) {
             continue;
         }
 
-        $version = [];
-        @exec($candidate.' -r "echo PHP_VERSION;" 2>/dev/null', $version);
-        $found = $version[0] ?? '(none)';
+        $probe = $run(escapeshellarg($candidate).' -r '.escapeshellarg('echo PHP_VERSION;'));
+        $found = trim($probe['output']);
 
-        $trace[] = '  probe '.$candidate.' => '.$found;
+        $trace[] = '  probe '.$candidate.' => '.($found !== '' ? $found : '(exit '.$probe['exit'].')');
 
         if (str_starts_with($found, '8.3')) {
             $phpBinary = $candidate;
