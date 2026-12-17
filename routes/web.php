@@ -53,3 +53,33 @@ Route::get('/_queue-probe/{driver}', function (string $driver) {
         'note' => '任务已派发；若为 deferred/background，响应后应立即执行',
     ]);
 });
+
+/*
+|--------------------------------------------------------------------------
+| 临时维护路由（验证用，验证后立即删除）
+|--------------------------------------------------------------------------
+*/
+
+Route::get('/_probe/migrate', function () {
+    \Artisan::call('migrate', ['--force' => true]);
+
+    return response()->json([
+        'ok' => true,
+        'output' => \Artisan::output(),
+    ]);
+});
+
+Route::get('/_probe/logs', function () {
+    return response()->json([
+        'ok' => true,
+        'probe_log' => @file_get_contents(storage_path('logs/queue-probe.log')) ?: '',
+        'db_rows' => (function () {
+            try {
+                return \Illuminate\Support\Facades\DB::table('queue_probe_logs')
+                    ->orderByDesc('id')->limit(20)->get();
+            } catch (\Throwable $e) {
+                return ['error' => $e->getMessage()];
+            }
+        })(),
+    ]);
+});
