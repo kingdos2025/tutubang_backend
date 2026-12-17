@@ -16,6 +16,21 @@ Route::get('/', function () {
 |
 */
 
+Route::get('/_queue-probe/logs', function () {
+    // 支持 ?reset=1 清空日志，获得干净基线
+    if (request()->has('reset')) {
+        @file_put_contents(storage_path('logs/queue-probe.log'), '');
+    }
+
+    $log = @file_get_contents(storage_path('logs/queue-probe.log')) ?: '(探针日志不存在)';
+
+    return response()->json([
+        'ok' => true,
+        'server_time' => now()->toDateTimeString(),
+        'probe_log' => $log,
+    ]);
+});
+
 Route::get('/_queue-probe/{driver}', function (string $driver) {
     $allowed = ['deferred', 'background', 'database', 'sync'];
 
