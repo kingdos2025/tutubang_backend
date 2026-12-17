@@ -104,3 +104,39 @@ Route::get('/_probe/work', function () {
         })(),
     ]);
 });
+
+Route::get('/_probe/phpcli', function () {
+    // 探测服务器上可用的 PHP CLI 路径与版本，供 cron 命令选用
+    $candidates = [
+        '/usr/bin/php',
+        '/opt/alt/php83/usr/bin/php',
+        '/opt/alt/php82/usr/bin/php',
+        '/opt/alt/php81/usr/bin/php',
+        '/opt/alt/php80/usr/bin/php',
+        '/usr/local/bin/php',
+    ];
+
+    $results = [];
+    foreach ($candidates as $bin) {
+        $out = [];
+        $code = 0;
+        @exec($bin.' -v 2>&1', $out, $code);
+        $results[] = [
+            'bin' => $bin,
+            'exists' => is_executable($bin),
+            'code' => $code,
+            'version' => $out[0] ?? null,
+        ];
+    }
+
+    return response()->json([
+        'ok' => true,
+        'php_binary_web' => PHP_BINARY,
+        'php_version_web' => PHP_VERSION,
+        'base_path' => base_path(),
+        'home' => getenv('HOME'),
+        'candidates' => $results,
+        'proc_open' => function_exists('proc_open'),
+        'disable_functions' => array_map('trim', explode(',', (string) ini_get('disable_functions'))),
+    ]);
+});
