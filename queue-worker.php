@@ -1,10 +1,10 @@
 <?php
 
 /**
- * Laravel 队列 worker 启动脚本（供 Hostinger cron 调用）。
+ * Laravel 队列 worker 启动脚本（供 Hostinger 定时任务调用）。
  *
- * 为什么需要这个文件：
- *  - hPanel 定时任务的「命令」字段上限 255 字符，完整 artisan 命令放不下；
+ * 背景：
+ *  - hPanel 定时任务的「命令」字段上限 255 字符，完整的 artisan 命令放不下；
  *  - hPanel 强制拼接的前缀是 /usr/bin/php（PHP 8.2），而本项目要求 PHP >= 8.3，
  *    直接用 8.2 跑 artisan 会被 Composer 的 platform check 拒绝（exit 255）。
  *
@@ -33,41 +33,6 @@ $logFile = $base.'/storage/logs/queue-worker.log';
 @mkdir(dirname($logFile), 0755, true);
 
 /**
- * 用 proc_open 执行一条命令并返回其标准输出。
- *
- * Hostinger CLI 禁用了 exec/shell_exec/system，只能走 proc_open。
- */
-$run = function (string $command, string $cwd = null): array {
-    $descriptors = [
-        0 => ['file', '/dev/null', 'r'],
-        1 => ['pipe', 'w'],
-        2 => ['pipe', 'w'],
-    ];
-
-    $process = @proc_open($command, $descriptors, $pipes, $cwd);
-
-    if (! is_resource($process)) {
-        return ['exit' => -1, 'output' => 'proc_open failed'];
-    }
-
-    $stdout = stream_get_contents($pipes[1]) ?: '';
-    $stderr = stream_get_contents($pipes[2]) ?: '';
-
-    fclose($pipes[1]);
-    fclose($pipes[2]);
-
-    $exit = proc_close($process);
-
-    return [
-        'exit' => $exit,
-        'output' => trim($stdout).($stderr !== '' ? "\n".trim($stderr) : ''),
-    ];
-};
-
-$trace = [];
-$trace[] = '['.date('Y-m-d H:i:s').'] launcher php='.PHP_VERSION.' bin='.PHP_BINARY;
-
-/**
  * 挑选与站点一致的 PHP 8.3 CLI 可执行文件。
  */
 $phpBinary = PHP_BINARY;
@@ -80,25 +45,38 @@ if (! str_starts_with(PHP_VERSION, '8.3')) {
 
     foreach ($candidates as $candidate) {
         if (! is_executable($candidate)) {
-            $trace[] = '  skip (not executable): '.$candidate;
             continue;
         }
 
-        $probe = $run(escapeshellarg($candidate).' -r '.escapeshellarg('echo PHP_VERSION;'));
-        $found = trim($probe['output']);
+        // 用 proc_open 探测版本（CLI 环境禁用 exec/shell_exec/system）
+        $descriptors = [
+            0 => ['file', '/dev/null', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
 
-        $trace[] = '  probe '.$candidate.' => '.($found !== '' ? $found : '(exit '.$probe['exit'].')');
+        $process = @proc_open(
+            escapeshellarg($candidate).' -r '.escapeshellarg('echo PHP_VERSION;'),
+            $descriptors,
+            $pipes
+        );
 
-        if (str_starts_with($found, '8.3')) {
+        if (! is_resource($process)) {
+            continue;
+        }
+
+        $version = trim(stream_get_contents($pipes[1]) ?: '');
+
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+
+        if (str_starts_with($version, '8.3')) {
             $phpBinary = $candidate;
             break;
         }
     }
 }
-
-$trace[] = '  chosen php='.$phpBinary;
-
-file_put_contents($logFile, implode("\n", $trace)."\n", FILE_APPEND);
 
 $command = escapeshellarg($phpBinary)
     .' artisan queue:work'
