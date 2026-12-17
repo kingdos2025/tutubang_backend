@@ -56,3 +56,10 @@ If you discover a security vulnerability within Laravel, please send an e-mail t
 ## License
 
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+
+# tutubang_backend
+
+Hostinger 托管站点自动同步仓库。
+- 站点：able-lightslategray-grasshopper-79.hostingersite.com
+- 部署分支：main，源目录 ./，根目录 public_html
+- 推送即触发 Hostinger 自动部署
