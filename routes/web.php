@@ -174,3 +174,30 @@ Route::get('/_probe/artisan', function () {
         'results' => $results,
     ]);
 });
+
+Route::get('/_probe/worker', function () {
+    // 模拟 cron 的真实执行路径：用 /usr/bin/php (8.2) 运行 queue-worker.php
+    $base = base_path();
+    $script = $base.'/queue-worker.php';
+
+    $out = [];
+    $code = 0;
+    @exec('/usr/bin/php '.escapeshellarg($script).' 2>&1', $out, $code);
+
+    $logFile = $base.'/storage/logs/queue-worker.log';
+    $log = @file_get_contents($logFile) ?: '(日志不存在)';
+
+    return response()->json([
+        'ok' => true,
+        'exit' => $code,
+        'stdout' => implode("\n", array_slice($out, 0, 20)),
+        'worker_log' => implode("\n", array_slice(explode("\n", $log), -25)),
+        'pending' => (function () {
+            try {
+                return \Illuminate\Support\Facades\DB::table('jobs')->count();
+            } catch (\Throwable $e) {
+                return 'error: '.$e->getMessage();
+            }
+        })(),
+    ]);
+});
