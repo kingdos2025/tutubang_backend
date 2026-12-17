@@ -83,3 +83,24 @@ Route::get('/_probe/logs', function () {
         })(),
     ]);
 });
+
+Route::get('/_probe/work', function () {
+    // 等价于 cron 中执行的 php artisan queue:work --stop-when-empty
+    \Artisan::call('queue:work', [
+        '--stop-when-empty' => true,
+        '--tries' => 1,
+        '--timeout' => 120,
+    ]);
+
+    return response()->json([
+        'ok' => true,
+        'output' => \Artisan::output(),
+        'pending' => (function () {
+            try {
+                return \Illuminate\Support\Facades\DB::table('jobs')->count();
+            } catch (\Throwable $e) {
+                return 'error: '.$e->getMessage();
+            }
+        })(),
+    ]);
+});
