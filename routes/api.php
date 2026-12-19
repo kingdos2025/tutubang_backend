@@ -73,6 +73,7 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
         Route::post('world-books/{world_book}/entries', [WorldBookController::class, 'storeEntry']);
         Route::put('world-books/{world_book}/entries/{entry}', [WorldBookController::class, 'updateEntry']);
         Route::delete('world-books/{world_book}/entries/{entry}', [WorldBookController::class, 'destroyEntry']);
+        Route::post('world-books/import', [WorldBookController::class, 'import']);
         Route::apiResource('world-books', WorldBookController::class);
 
         Route::get('chats/{chat}/messages', [ChatController::class, 'messages']);
@@ -186,4 +187,5 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
     // 生成媒体文件（公开只读，UUID 文件名）
     Route::get('media/images/{file}', [GenerationController::class, 'imageFile']);
     Route::get('media/voices/{file}', [GenerationController::class, 'voiceFile']);
+    Route::get('media/characters/{file}', [CharacterController::class, 'avatarFile']);
 });

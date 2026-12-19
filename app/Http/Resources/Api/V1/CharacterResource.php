@@ -24,6 +24,7 @@ class CharacterResource extends JsonResource
             'system_prompt' => $this->system_prompt,
             'post_history_instructions' => $this->post_history_instructions,
             'alternate_greetings' => $this->alternate_greetings,
+            'tags_raw' => $this->tags_raw,
             'avatar_url' => $this->avatar_url,
             'cover_url' => $this->cover_url,
             'character_version' => $this->character_version,

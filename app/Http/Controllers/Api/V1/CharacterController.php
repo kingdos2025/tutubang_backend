@@ -6,8 +6,11 @@ use App\Events\ResourceChanged;
 use App\Http\Resources\Api\V1\CharacterResource;
 use App\Models\Character;
 use App\Models\Tag;
+use App\Services\CharacterCardImportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use InvalidArgumentException;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class CharacterController extends CrudController
 {
@@ -104,45 +107,84 @@ class CharacterController extends CrudController
         return $this->success(new CharacterResource($character->fresh()), '发布成功');
     }
 
-    public function import(Request $request): JsonResponse
+    /**
+     * 导入角色卡文件（SillyTavern 兼容）。
+     *
+     * 支持：
+     * - multipart/form-data 上传 file：.png（读取 ccv3 / chara 元数据并保存原图为头像）或 .json；
+     * - JSON 请求体 content：Chara Card V1 / V2 / V3 JSON 文本（兼容旧版粘贴导入）。
+     */
+    public function import(Request $request, CharacterCardImportService $importer): JsonResponse
     {
         $this->authorizeWrite();
         $data = $request->validate([
             'content' => 'required_without:file|string',
-            'file' => 'nullable|file|max:10240',
+            'file' => 'nullable|file|max:20480',
             'name' => 'nullable|string|max:191',
         ]);
 
-        $raw = $data['content'] ?? file_get_contents($request->file('file')->getRealPath());
-        $decoded = json_decode($raw, true);
-        if (! is_array($decoded)) {
-            return $this->fail('无法解析角色卡 JSON', 422);
-        }
-        $card = $decoded['data'] ?? $decoded;
+        $upload = $request->file('file');
+        $raw = $upload
+            ? (string) file_get_contents($upload->getRealPath())
+            : (string) $data['content'];
 
-        $character = Character::create([
-            'tenant_id' => $this->tenantId(),
-            'creator_id' => $this->user()?->id,
-            'name' => $data['name'] ?? $card['name'] ?? '未命名角色',
-            'description' => $card['description'] ?? null,
-            'creator_notes' => $card['creator_notes'] ?? null,
-            'personality' => $card['personality'] ?? null,
-            'scenario' => $card['scenario'] ?? null,
-            'first_mes' => $card['first_mes'] ?? null,
-            'mes_example' => $card['mes_example'] ?? null,
-            'system_prompt' => $card['system_prompt'] ?? null,
-            'post_history_instructions' => $card['post_history_instructions'] ?? null,
-            'alternate_greetings' => $card['alternate_greetings'] ?? null,
-            'tags_raw' => $card['tags'] ?? null,
-            'character_version' => $card['character_version'] ?? null,
-            'spec' => $decoded['spec'] ?? 'chara_card_v3',
-            'spec_version' => $decoded['spec_version'] ?? '3.0',
-            'source' => 'import',
+        if ($raw === '') {
+            return $this->fail('角色卡文件内容为空', 422);
+        }
+
+        $isPng = str_starts_with($raw, "\x89PNG\r\n\x1a\n");
+        $originalName = $upload
+            ? pathinfo($upload->getClientOriginalName(), PATHINFO_FILENAME)
+            : null;
+
+        try {
+            $result = $importer->importFromRaw(
+                $raw,
+                $isPng,
+                $originalName,
+                $this->user()?->id,
+                $this->tenantId(),
+                $data['name'] ?? null,
+            );
+        } catch (InvalidArgumentException $e) {
+            return $this->fail($e->getMessage(), 422);
+        }
+
+        $character = $result['character'];
+        $this->afterWrite('import', $character);
+        $this->audit('character.import', 'character', $character->id, [
+            'name' => $character->name,
+            'format' => $isPng ? 'png' : 'json',
+            'embedded_world_book' => $result['world_book']?->id,
+            'embedded_entries' => $result['entries_count'],
         ]);
 
-        $this->afterWrite('import', $character);
+        $message = $result['world_book']
+            ? '导入成功，已同时导入内嵌世界书（'.$result['entries_count'].' 条）并绑定到角色'
+            : '导入成功';
 
-        return $this->success(new CharacterResource($character), '导入成功', 201);
+        return $this->success(new CharacterResource($character), $message, 201);
+    }
+
+    /**
+     * 角色卡头像 / 封面图（导入的 PNG 原图，公开只读，随机 UUID 文件名）。
+     */
+    public function avatarFile(string $file): BinaryFileResponse|JsonResponse
+    {
+        if (! preg_match('/^[a-f0-9-]{36}\.png$/i', $file)) {
+            return $this->fail('文件不存在', 404);
+        }
+
+        $path = storage_path('app/characters').DIRECTORY_SEPARATOR.$file;
+        if (! is_file($path)) {
+            return $this->fail('文件不存在', 404);
+        }
+
+        return response()->file($path, [
+            'Content-Type' => 'image/png',
+            'Content-Disposition' => 'inline; filename="'.$file.'"',
+            'Cache-Control' => 'public, max-age=2592000',
+        ]);
     }
 
     public function tags(): JsonResponse
