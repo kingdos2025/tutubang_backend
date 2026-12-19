@@ -69,8 +69,8 @@ class GenerationController extends ApiController
     protected function mediaModels(array $models, ?ApiConnection $connection): array
     {
         return array_values(array_unique(array_filter(array_merge(
-            $models,
             [$connection?->default_model],
+            $models,
         ))));
     }
 
