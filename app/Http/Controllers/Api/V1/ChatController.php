@@ -9,6 +9,7 @@ use App\Http\Resources\Api\V1\ChatSessionResource;
 use App\Models\ApiConnection;
 use App\Models\ChatMessage;
 use App\Models\ChatSession;
+use App\Services\PromptAssemblyService;
 use App\Services\TaskProgressService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -105,7 +106,7 @@ class ChatController extends ApiController
 
         $payload = [
             'model' => $data['model'] ?? ($connection->default_model ?: 'gpt-4o-mini'),
-            'messages' => $this->buildMessages($session, $data['content']),
+            'messages' => $this->buildMessages($session),
             'temperature' => isset($data['temperature']) ? (float) $data['temperature'] : 0.8,
             'stream' => true,
         ];
@@ -267,33 +268,10 @@ class ChatController extends ApiController
         ]);
     }
 
-    protected function buildMessages(ChatSession $session, string $content): array
+    /** 按 SillyTavern 的 prompt_order 逐槽位组装，顺序与 ST Default 预设一致 */
+    protected function buildMessages(ChatSession $session): array
     {
-        $character = $session->character;
-        $system = $character?->system_prompt;
-        if (! $system && $character) {
-            $system = '你现在扮演'.$character->name.'。'.$character->description;
-            if ($character->personality) {
-                $system .= "\n性格：".$character->personality;
-            }
-            if ($character->scenario) {
-                $system .= "\n场景：".$character->scenario;
-            }
-        }
-        if ($session->preset?->system_prompt) {
-            $system .= "\n".$session->preset->system_prompt;
-        }
-
-        $messages = [];
-        if ($system) {
-            $messages[] = ['role' => 'system', 'content' => $system];
-        }
-        foreach ($session->messages()->orderByDesc('id')->limit(20)->get()->reverse() as $message) {
-            $messages[] = ['role' => $message->role, 'content' => $message->content];
-        }
-        $messages[] = ['role' => 'user', 'content' => $content];
-
-        return $messages;
+        return app(PromptAssemblyService::class)->build($session);
     }
 
     protected function broadcastSession(string $action, ChatSession $session): void

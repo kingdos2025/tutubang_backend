@@ -1,0 +1,381 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\ChatSession;
+use App\Models\ModelPreset;
+use App\Models\WorldBookEntry;
+
+/**
+ * 按 SillyTavern 的 prompt_order 模型组装 Chat Completion messages。
+ *
+ * ST 默认全局顺序（Default.json，character_id = 100000）：
+ *   main → worldInfoBefore → charDescription → charPersonality → scenario
+ *   → enhanceDefinitions(默认关) → nsfw → worldInfoAfter
+ *   → dialogueExamples → chatHistory → jailbreak
+ *
+ * 角色卡字段不参与「覆盖预设」，而是填充预设里的 marker 槽位：
+ *   characters.system_prompt              → main（ST 的 systemPromptOverride）
+ *   characters.post_history_instructions  → jailbreak（ST 的 jailbreakPromptOverride）
+ */
+class PromptAssemblyService
+{
+    /** ST Default.json 的全局 prompt_order（enhanceDefinitions 默认关闭） */
+    private const ST_ORDER = [
+        ['identifier' => 'main', 'enabled' => true],
+        ['identifier' => 'worldInfoBefore', 'enabled' => true],
+        ['identifier' => 'charDescription', 'enabled' => true],
+        ['identifier' => 'charPersonality', 'enabled' => true],
+        ['identifier' => 'scenario', 'enabled' => true],
+        ['identifier' => 'enhanceDefinitions', 'enabled' => false],
+        ['identifier' => 'nsfw', 'enabled' => true],
+        ['identifier' => 'worldInfoAfter', 'enabled' => true],
+        ['identifier' => 'dialogueExamples', 'enabled' => true],
+        ['identifier' => 'chatHistory', 'enabled' => true],
+        ['identifier' => 'jailbreak', 'enabled' => true],
+    ];
+
+    /** 各槽位的默认定义；marker 槽位内容在生成时从角色卡/世界书注入 */
+    private const ST_PROMPTS = [
+        'main' => ['role' => 'system', 'content' => "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}."],
+        'nsfw' => ['role' => 'system', 'content' => ''],
+        'enhanceDefinitions' => ['role' => 'system', 'content' => ''],
+        'jailbreak' => ['role' => 'system', 'content' => ''],
+        'worldInfoBefore' => ['role' => 'system', 'content' => ''],
+        'worldInfoAfter' => ['role' => 'system', 'content' => ''],
+        'charDescription' => ['role' => 'system', 'content' => ''],
+        'charPersonality' => ['role' => 'system', 'content' => ''],
+        'scenario' => ['role' => 'system', 'content' => ''],
+        'personaDescription' => ['role' => 'system', 'content' => ''],
+        'dialogueExamples' => ['role' => 'system', 'content' => ''],
+        'chatHistory' => ['role' => 'system', 'content' => ''],
+        'impersonate' => ['role' => 'system', 'content' => ''],
+    ];
+
+    public function build(ChatSession $session): array
+    {
+        $character = $session->character;
+        $user = $session->user;
+        $preset = $this->resolvePreset($session, $character);
+        $prompts = $this->resolvePrompts($preset);
+        $order = $this->resolveOrder($preset, $character);
+        $history = $this->history($session);
+        $variables = $this->variables($character, $user);
+        $world = $this->worldInfo($session, $character, $this->scanText($history), $variables);
+
+        $messages = [];
+        foreach ($order as $item) {
+            if (! is_array($item) || (array_key_exists('enabled', $item) && ! $item['enabled'])) {
+                continue;
+            }
+            $identifier = (string) ($item['identifier'] ?? '');
+            if ($identifier === '') {
+                continue;
+            }
+            foreach ($this->slot($identifier, $prompts[$identifier] ?? [], $character, $preset, $user, $history, $world, $variables) as $message) {
+                $messages[] = $message;
+            }
+        }
+
+        return $messages;
+    }
+
+    /** 会话指定 > 角色卡默认预设 > 全局默认预设 > 内置 ST 默认顺序 */
+    private function resolvePreset(ChatSession $session, $character): ?ModelPreset
+    {
+        if ($session->preset) {
+            return $session->preset;
+        }
+        if ($character && $character->default_preset_id) {
+            $preset = ModelPreset::query()->find($character->default_preset_id);
+            if ($preset) {
+                return $preset;
+            }
+        }
+
+        return ModelPreset::query()
+            ->where(function ($q) use ($session): void {
+                $q->whereNull('tenant_id');
+                if ($session->tenant_id) {
+                    $q->orWhere('tenant_id', $session->tenant_id);
+                }
+            })
+            ->where('is_default', true)
+            ->orderBy('id')
+            ->first();
+    }
+
+    /** 预设 prompts 可以是 ST 原生的对象数组，也可以是 key => 文本的简写 */
+    private function resolvePrompts(?ModelPreset $preset): array
+    {
+        $prompts = self::ST_PROMPTS;
+        if (! $preset || ! is_array($preset->prompts)) {
+            return $prompts;
+        }
+
+        foreach ($preset->prompts as $key => $value) {
+            if (is_array($value)) {
+                $identifier = (string) ($value['identifier'] ?? (is_int($key) ? '' : $key));
+                if ($identifier === '') {
+                    continue;
+                }
+                $prompts[$identifier] = array_merge($prompts[$identifier] ?? [], $value);
+            } elseif (is_string($value) && ! is_int($key)) {
+                $prompts[(string) $key] = array_merge($prompts[(string) $key] ?? [], ['content' => $value]);
+            }
+        }
+
+        return $prompts;
+    }
+
+    /** 支持 ST 的 [{character_id, order}, ...] 结构：先按角色 id 匹配，再退回 100000 全局 */
+    private function resolveOrder(?ModelPreset $preset, $character): array
+    {
+        if (! $preset || ! is_array($preset->prompt_order) || $preset->prompt_order === []) {
+            return self::ST_ORDER;
+        }
+        $orderData = $preset->prompt_order;
+
+        if (array_is_list($orderData) && isset($orderData[0]['order'])) {
+            $selected = null;
+            if ($character) {
+                foreach ($orderData as $list) {
+                    if ((string) ($list['character_id'] ?? '') === (string) $character->id) {
+                        $selected = $list;
+                        break;
+                    }
+                }
+            }
+            if (! $selected) {
+                foreach ($orderData as $list) {
+                    if ((string) ($list['character_id'] ?? '') === '100000') {
+                        $selected = $list;
+                        break;
+                    }
+                }
+            }
+            $selected ??= $orderData[0];
+            $order = $selected['order'] ?? null;
+
+            return is_array($order) && $order !== [] ? $order : self::ST_ORDER;
+        }
+
+        if (isset($orderData['order']) && is_array($orderData['order'])) {
+            return $orderData['order'];
+        }
+
+        return array_map(
+            fn ($item) => is_array($item) ? $item : ['identifier' => (string) $item, 'enabled' => true],
+            $orderData
+        );
+    }
+
+    /** 当前用户消息已在 send() 里落库，这里直接取历史，避免再把同一条消息拼一遍 */
+    private function history(ChatSession $session): array
+    {
+        return $session->messages()
+            ->whereIn('role', ['user', 'assistant'])
+            ->where('status', 'completed')
+            ->orderByDesc('id')
+            ->limit(20)
+            ->get()
+            ->reverse()
+            ->map(fn ($message) => ['role' => $message->role, 'content' => (string) $message->content])
+            ->all();
+    }
+
+    /** 世界书关键词扫描范围：默认只看最近 2 条，与 ST 的 scan_depth 默认值一致 */
+    private function scanText(array $history): string
+    {
+        return implode("\n", array_column(array_slice($history, -2), 'content'));
+    }
+
+    private function variables($character, $user): array
+    {
+        $now = now();
+
+        return [
+            'char' => (string) ($character->name ?? '助手'),
+            'user' => (string) ($user?->profile?->display_name ?: $user?->name ?: '用户'),
+            'date' => $now->toDateString(),
+            'time' => $now->format('H:i'),
+            'datetime' => $now->toDateTimeString(),
+        ];
+    }
+
+    private function substitute(string $text, array $variables): string
+    {
+        if ($text === '') {
+            return '';
+        }
+
+        return strtr($text, [
+            '{{char}}' => $variables['char'],
+            '{{user}}' => $variables['user'],
+            '{{charName}}' => $variables['char'],
+            '{{userName}}' => $variables['user'],
+            '{{date}}' => $variables['date'],
+            '{{time}}' => $variables['time'],
+            '{{datetime}}' => $variables['datetime'],
+        ]);
+    }
+
+    /** 常量条目常驻；selective 条目按 keys/keysecondary 命中最近对话；position 0 → 角色卡前，其它 → 角色卡后 */
+    private function worldInfo(ChatSession $session, $character, string $scanText, array $variables): array
+    {
+        $result = ['before' => [], 'after' => []];
+        $bookIds = [];
+        if (is_array($session->world_book_ids)) {
+            $bookIds = array_merge($bookIds, $session->world_book_ids);
+        }
+        if ($character) {
+            if ($character->default_world_book_id) {
+                $bookIds[] = $character->default_world_book_id;
+            }
+            $bookIds = array_merge($bookIds, $character->worldBooks()->pluck('world_books.id')->all());
+        }
+        $bookIds = array_values(array_unique(array_filter($bookIds, 'is_numeric')));
+        if ($bookIds === []) {
+            return $result;
+        }
+
+        $entries = WorldBookEntry::query()
+            ->whereIn('world_book_id', $bookIds)
+            ->where('disable', false)
+            ->orderBy('sort_order')
+            ->orderBy('uid')
+            ->get();
+
+        foreach ($entries as $entry) {
+            if (! $this->entryActive($entry, $scanText)) {
+                continue;
+            }
+            $content = $this->substitute((string) $entry->content, $variables);
+            if (trim($content) === '') {
+                continue;
+            }
+            $role = in_array($entry->role, ['system', 'user', 'assistant'], true) ? $entry->role : 'system';
+            $result[(int) $entry->position === 0 ? 'before' : 'after'][] = ['role' => $role, 'content' => $content];
+        }
+
+        return $result;
+    }
+
+    private function entryActive(WorldBookEntry $entry, string $scanText): bool
+    {
+        if ($entry->constant) {
+            return true;
+        }
+        if (! $entry->selective) {
+            return false;
+        }
+        $keys = $this->flattenKeys([$entry->keys, $entry->keysecondary]);
+        if ($keys === []) {
+            return false;
+        }
+
+        $caseSensitive = (bool) $entry->case_sensitive;
+        $wholeWords = (bool) $entry->match_whole_words;
+        $text = $caseSensitive ? $scanText : mb_strtolower($scanText);
+
+        foreach ($keys as $key) {
+            if (! $caseSensitive) {
+                $key = mb_strtolower($key);
+            }
+            if ($wholeWords) {
+                if (preg_match('/(?<![\p{L}\p{N}_])'.preg_quote($key, '/').'(?![\p{L}\p{N}_])/u', $text)) {
+                    return true;
+                }
+            } elseif (str_contains($text, $key)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function flattenKeys($keys): array
+    {
+        $flattened = [];
+        array_walk_recursive($keys, function ($value) use (&$flattened): void {
+            if (is_string($value) || is_numeric($value)) {
+                $value = trim((string) $value);
+                if ($value !== '') {
+                    $flattened[] = $value;
+                }
+            }
+        });
+
+        return $flattened;
+    }
+
+    private function slot(
+        string $identifier,
+        array $definition,
+        $character,
+        ?ModelPreset $preset,
+        $user,
+        array $history,
+        array $world,
+        array $variables
+    ): array {
+        if ($identifier === 'chatHistory') {
+            return $history;
+        }
+        if ($identifier === 'worldInfoBefore') {
+            return $world['before'];
+        }
+        if ($identifier === 'worldInfoAfter') {
+            return $world['after'];
+        }
+
+        $role = strtolower((string) ($definition['role'] ?? 'system'));
+        if (! in_array($role, ['system', 'user', 'assistant'], true)) {
+            $role = 'system';
+        }
+        $content = (string) ($definition['content'] ?? '');
+
+        switch ($identifier) {
+            case 'main':
+                // ST: 角色卡 system_prompt 覆盖 main；旧数据只有 preset.system_prompt 时仍作兜底
+                if ($character && filled($character->system_prompt)) {
+                    $content = (string) $character->system_prompt;
+                } elseif ($preset && filled($preset->system_prompt)) {
+                    $content = (string) $preset->system_prompt;
+                }
+                break;
+            case 'jailbreak':
+                if ($character && filled($character->post_history_instructions)) {
+                    $content = (string) $character->post_history_instructions;
+                } elseif ($preset && filled($preset->post_history_instructions)) {
+                    $content = (string) $preset->post_history_instructions;
+                }
+                break;
+            case 'charDescription':
+                $content = (string) ($character->description ?? '');
+                break;
+            case 'charPersonality':
+                $content = (string) ($character->personality ?? '');
+                break;
+            case 'scenario':
+                $content = (string) ($character->scenario ?? '');
+                break;
+            case 'dialogueExamples':
+                $content = (string) ($character->mes_example ?? '');
+                break;
+            case 'personaDescription':
+                $content = (string) ($user?->profile?->bio ?? '');
+                break;
+            case 'impersonate':
+                $content = (string) ($preset->impersonation_prompt ?? '');
+                break;
+        }
+
+        $content = $this->substitute($content, $variables);
+        if (trim($content) === '') {
+            return [];
+        }
+
+        return [['role' => $role, 'content' => $content]];
+    }
+}
