@@ -73,7 +73,16 @@ class XiangcaoContentSeeder extends Seeder
             }
 
             UserProfile::firstOrCreate(['user_id' => $creator->id], ['display_name' => $creator->name]);
-            WalletAccount::firstOrCreate(['user_id' => $creator->id], ['currency' => 'USD', 'diamonds' => 0, 'coins' => 0]);
+            // 钱包账户余额必须与 users 上的冗余字段一致，
+            // 否则管理台钱包面板读到的余额为 0（历史上这里初始化为 0 导致过数据不一致）。
+            WalletAccount::firstOrCreate(
+                ['user_id' => $creator->id],
+                [
+                    'currency' => 'USD',
+                    'diamonds' => (int) $creator->diamonds,
+                    'coins' => (int) $creator->coins,
+                ],
+            );
             $creators[] = $creator;
         }
 

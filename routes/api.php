@@ -96,6 +96,34 @@ Route::prefix('v1')->group(function (): void {
         Route::put('preferences', [PreferenceController::class, 'update']);
 
         Route::prefix('admin')->middleware('admin')->group(function (): void {
+            // 一次性部署维护接口：本地无 PHP CLI 时，用管理员 token 触发线上执行迁移。
+            // 迁移完成后应删除这两行。
+            Route::post('_deploy/migrate', function () {
+                \Artisan::call('migrate', ['--force' => true]);
+
+                return response()->json([
+                    'ok' => true,
+                    'output' => \Artisan::output(),
+                ]);
+            });
+
+            Route::post('_deploy/migrate-status', function () {
+                \Artisan::call('migrate:status');
+                $statusOutput = \Artisan::output();
+
+                $recent = \Illuminate\Support\Facades\DB::table('migrations')
+                    ->orderByDesc('batch')
+                    ->orderByDesc('id')
+                    ->limit(10)
+                    ->get(['id', 'migration', 'batch']);
+
+                return response()->json([
+                    'ok' => true,
+                    'status_output' => $statusOutput,
+                    'recent' => $recent,
+                ]);
+            });
+
             Route::apiResource('api-connections', ApiConnectionController::class);
             Route::post('api-connections/{api_connection}/test', [ApiConnectionController::class, 'test']);
             Route::apiResource('presets', ModelPresetController::class);
