@@ -63,3 +63,15 @@ Hostinger 托管站点自动同步仓库。
 - 站点：able-lightslategray-grasshopper-79.hostingersite.com
 - 部署分支：main，源目录 ./，根目录 public_html
 - 推送即触发 Hostinger 自动部署
+
+## 用户全链路能力（2026-12-20）
+
+- 后端 `main` 最新提交包含：USDT (TRC-20) 充值订单与链上核验、对话设置 / 重生成 / 撤回 / 停止 / 开场白落库、普通用户自助创建与发布自己的角色卡、任务触发与并发领取保护、钱包入账行锁、世界书关键词触发修复。
+- 用户侧接口前缀：`/api/v1`；旧的无签名 `POST /api/v1/payments/callback` 已移除（404），所有支付必须经服务端链上验证。
+- **USDT 收款配置**：管理员在后台“支付渠道”新增渠道，driver 选择 **USDT (TRC-20)**，配置 `config` JSON：`wallet_address`（必填，TRON 主网收款地址）、`rate`（1 USDT 折合 USD，默认 1）、`confirmations`（默认 19）、`contract`（默认主网 USDT 合约）、可选 `api_key`（TronGrid）。当前生产未配置启用渠道，配置并启用前用户端显示未开通。
+- 生产 `payment_channels.driver` 历史 ENUM 不含 `usdt_trc20`，后端以 `driver=manual + config.gateway=usdt_trc20` 持久化并由模型访问器对后台 / 用户侧统一还原为 `usdt_trc20`，无需数据库迁移。
+- 链上核验：TronGrid Transfer 事件为主源，遇到 429 / 5xx / 网络异常自动降级 Tronscan transaction-info；校验 USDT 合约、收款地址、金额合计、交易成功状态与区块确认数；已确认明细与最新区块短期缓存降低限速压力；同一 TxID 全局防重放、同订单重复提交幂等。
+- **可选环境变量**（`.env.example` 已补充注释）：`TRONGRID_API_KEY`、`TRONGRID_BASE_URL`、`TRONSCAN_BASE_URL`、`MINIMAX_API_KEY` / `MINIMAX_BASE_URL` / `MINIMAX_MEDIA_BASE_URL`。也可在后台支付渠道 / 模型连接里配置密钥，加密落库。
+- 新增接口摘要：`GET /payment-options`、`POST /orders/{id}/submit-tx`、`GET /chat/options`、`PATCH|PUT /chats/{id}`、`DELETE /chats/{id}`、`POST /chats/{id}/regenerate`、`DELETE /chats/{id}/messages/last`、`POST /characters/{id}/unpublish`、`POST /uploads/image`（登录用户，角色封面）；`POST /orders` 现在只接受 USDT 渠道并返回收款信息。
+- 注意事项：正常用户只能看到公开 / 默认 / 自己的预设与公开 / 自己的世界书（生产预设均私密非默认、世界书为 0，故用户端下拉为空属权限正常）；任务表暂无 `publish_card` 任务记录，发布动作已接线，需后台新增任务后显示。AI 生图 / TTS 尚未扣费或限额。
+- 完整用户链路、后台配置与实测记录见前端仓库文档 `docs/USER_FLOW.md`（`xiangcaoai`）。
