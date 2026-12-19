@@ -22,7 +22,7 @@ class ApiConnectionController extends CrudController
     {
         $rules = [
             'name' => 'required|string|max:191',
-            'provider' => 'required|string|max:64|in:openai,minimax,anthropic,gemini,custom',
+            'provider' => 'required|string|max:64|in:openai,minimax,anthropic,gemini,opencode,custom',
             'base_url' => 'nullable|url|max:512',
             'default_model' => 'nullable|string|max:128',
             'api_key' => 'nullable|string',

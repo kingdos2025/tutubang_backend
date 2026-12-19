@@ -36,6 +36,8 @@ xiangcaoai (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
 | extensions | `plugins` + `plugin_settings` | 租户级与用户级配置分离 |
 | `swipes` / chat jsonl | `chat_messages.swipes` | 同一消息多版本，配合 `active_swipe` |
 
+`api_connections.provider` 可选 `openai / minimax / anthropic / gemini / opencode / custom`。选择 `opencode` 时走 OpenCode Console 的 OpenAI 兼容网关 `https://opencode.ai/inference/openai/v1`（Chat Completions）：`base_url` 留空自动使用该地址，`default_model` 留空自动使用 `minimax-m3`。OpenCode 的免费模型只允许官方客户端调用，本站作为外部应用需配置可用的付费模型；OpenCode Go 套餐请把 `base_url` 改为 `https://opencode.ai/inference/go/openai/v1`。
+
 ## 4. 数据表清单（31 张业务表）
 
 ### 账户与租户
@@ -155,4 +157,3 @@ GET /sanctum/csrf-cookie → POST /api/v1/auth/login → Echo.private('tenant.'+
 - ✅ 统一 API v1、模型、资源、请求校验、租户作用域、广播事件与私有频道已实现。
 - ✅ 端到端验证通过：登录 → Bearer 鉴权 → 角色创建 → 队列 → Reverb → WebSocket 收到 `resource.changed`。
 - ⏳ 待业务细化：支付渠道真实 SDK 与签名校验、上游 SSE 真流式转发、角色卡 PNG tEXt 导入、任务触发器调度、前端 Echo 接入。
-
