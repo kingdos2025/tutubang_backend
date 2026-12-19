@@ -40,10 +40,33 @@ class ModelPresetController extends AdminCrudController
     protected function validated(string $action): array
     {
         $data = parent::validated($action);
-        if ($this->user()) {
+        if ($this->user() && $action === 'store') {
             $data['created_by'] = $this->user()->id;
         }
 
         return $data;
+    }
+
+    /**
+     * 同一租户内只允许一个默认预设：把某个预设设为默认时，自动取消其余预设的默认标记。
+     * 仍需保留 parent::afterWrite 的事件广播与审计日志。
+     */
+    protected function afterWrite(string $action, $model): void
+    {
+        if ($model->is_default) {
+            $query = ModelPreset::query()
+                ->where('id', '!=', $model->id)
+                ->where('is_default', true);
+
+            if ($model->tenant_id === null) {
+                $query->whereNull('tenant_id');
+            } else {
+                $query->where('tenant_id', $model->tenant_id);
+            }
+
+            $query->update(['is_default' => false]);
+        }
+
+        parent::afterWrite($action, $model);
     }
 }
