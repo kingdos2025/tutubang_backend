@@ -28,6 +28,18 @@ class TaskResource extends JsonResource
                 'status' => $ut->status,
                 'claimed_at' => optional($ut->claimed_at)->toISOString(),
             ])),
+            'current_progress' => $this->whenLoaded('userTasks', function () {
+                $key = app(\App\Services\TaskProgressService::class)->periodKey($this->resource);
+                $ut = $this->userTasks->firstWhere('period_key', $key);
+
+                return $ut ? [
+                    'period_key' => $ut->period_key,
+                    'progress' => $ut->progress,
+                    'target_value' => $ut->target_value,
+                    'status' => $ut->status,
+                    'claimed_at' => optional($ut->claimed_at)->toISOString(),
+                ] : null;
+            }),
         ];
     }
 }

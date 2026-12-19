@@ -48,4 +48,13 @@ return [
         'media_base_url' => env('MINIMAX_MEDIA_BASE_URL', 'https://api.minimaxi.com'),
     ],
 
+    /*
+    | TRON / TronGrid：USDT (TRC-20) 链上支付校验使用。
+    | api_key 可选（公共接口有速率限制）；也可在支付渠道 config 里单独配置 api_base / api_key。
+    */
+    'trongrid' => [
+        'base_url' => env('TRONGRID_BASE_URL', 'https://api.trongrid.io'),
+        'api_key' => env('TRONGRID_API_KEY', ''),
+    ],
+
 ];

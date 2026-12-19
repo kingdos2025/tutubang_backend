@@ -54,6 +54,8 @@ class WalletService
                 'diamonds' => 0,
                 'coins' => 0,
             ]);
+            // 行锁：钱包余额是读-改-写，必须在事务内串行化，避免并发入账 / 扣款丢更新。
+            $wallet = WalletAccount::whereKey($wallet->id)->lockForUpdate()->firstOrFail();
 
             $balance = (int) $wallet->{$asset} + $delta;
             if ($balance < 0) {

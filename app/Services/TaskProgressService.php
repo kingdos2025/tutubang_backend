@@ -16,9 +16,12 @@ class TaskProgressService
 {
     public function periodKey(Task $task): string
     {
+        // 业务日历按北京时间自然日 / 周计算，避免服务器 UTC 时区导致每日任务提前 8 小时重置或旧进度误判。
+        $now = now('Asia/Shanghai');
+
         return match ($task->period) {
-            'daily' => now()->format('Y-m-d'),
-            'weekly' => now()->startOfWeek()->format('Y-W'),
+            'daily' => $now->format('Y-m-d'),
+            'weekly' => $now->copy()->startOfWeek()->format('Y-W'),
             default => 'once',
         };
     }

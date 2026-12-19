@@ -18,6 +18,7 @@ class ChatSessionResource extends JsonResource
             'api_connection_id' => $this->api_connection_id,
             'title' => $this->title,
             'world_book_ids' => $this->world_book_ids,
+            'context' => $this->context ?: [],
             'status' => $this->status,
             'message_count' => $this->message_count,
             'total_tokens' => $this->total_tokens,
@@ -27,6 +28,7 @@ class ChatSessionResource extends JsonResource
                 'id' => $this->character->id,
                 'name' => $this->character->name,
                 'avatar_url' => $this->character->avatar_url,
+                'cover_url' => $this->character->cover_url,
             ]),
             'created_at' => optional($this->created_at)->toISOString(),
         ];

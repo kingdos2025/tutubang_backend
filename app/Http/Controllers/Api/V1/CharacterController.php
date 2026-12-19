@@ -5,10 +5,15 @@ namespace App\Http\Controllers\Api\V1;
 use App\Events\ResourceChanged;
 use App\Http\Resources\Api\V1\CharacterResource;
 use App\Models\Character;
+use App\Models\ModelPreset;
 use App\Models\Tag;
+use App\Models\WorldBook;
 use App\Services\CharacterCardImportService;
+use App\Services\TaskProgressService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -61,26 +66,147 @@ class CharacterController extends CrudController
         $this->updateRules = collect($rules)->map(fn (string $rule): string => 'sometimes|'.$rule)->all();
     }
 
+    /**
+     * 角色卡写权限：所有登录用户都可以创建自己的角色卡（草稿 / 私密），
+     * 编辑 / 删除 / 发布则必须由管理员或角色所有者本人操作（在 update/destroy/publish 中校验）。
+     */
     protected function authorizeWrite(): void
     {
-        $user = $this->user();
-        if (! $user || ! $user->isCreator()) {
-            abort(403, '需要创作者权限');
+        if (! $this->user()) {
+            abort(401, '请先登录');
         }
+    }
+
+    /**
+     * 读可见性：管理员读全部；普通用户与创作者只能读「自己的角色」或「已发布且公开 / 仅链接可见的角色」，
+     * 避免同租户用户通过 /characters 列表或详情看到他人的私密草稿与系统提示词。
+     */
+    protected function query(): Builder
+    {
+        $query = parent::query();
+        $user = $this->user();
+        if ($user && ! $user->isAdmin()) {
+            $query->where(function (Builder $q) use ($user): void {
+                $q->where('creator_id', $user->id)
+                    ->orWhere(function (Builder $public): void {
+                        $public->where('status', 'published')
+                            ->whereIn('visibility', ['public', 'unlisted']);
+                    });
+            });
+        }
+
+        return $query;
     }
 
     protected function validated(string $action): array
     {
         $data = parent::validated($action);
         unset($data['tag_ids']);
+        $user = $this->user();
+
+        if ($user && ! $user->isAdmin()) {
+            if ($action === 'store') {
+                // 普通用户的角色一律先进入草稿；发布走 publish 接口并做内容校验，不能通过创建 / 编辑直接上架。
+                $data['status'] = 'draft';
+                $data['source'] = 'created';
+                unset($data['published_at']);
+            }
+            if ($action === 'update') {
+                unset($data['status'], $data['published_at'], $data['source']);
+            }
+        }
+
+        if (array_key_exists('default_preset_id', $data) && $data['default_preset_id'] !== null) {
+            $this->assertReferenceAccess('default_preset_id', (int) $data['default_preset_id'], $user);
+        }
+        if (array_key_exists('default_world_book_id', $data) && $data['default_world_book_id'] !== null) {
+            $this->assertReferenceAccess('default_world_book_id', (int) $data['default_world_book_id'], $user);
+        }
 
         return $data;
     }
 
+    protected function assertReferenceAccess(string $field, int $id, $user): void
+    {
+        $tenantOk = false;
+        $allowed = false;
+        if ($field === 'default_preset_id') {
+            $preset = ModelPreset::find($id);
+            if (! $preset) {
+                throw ValidationException::withMessages([$field => ['所选预设不存在']]);
+            }
+            $tenantOk = $user->isSuperAdmin() || $preset->tenant_id === null || (int) $preset->tenant_id === (int) $user->tenant_id;
+            $allowed = $user->isAdmin() || $preset->is_public || $preset->is_default || (int) $preset->created_by === (int) $user->id;
+        } else {
+            $book = WorldBook::find($id);
+            if (! $book) {
+                throw ValidationException::withMessages([$field => ['所选世界书不存在']]);
+            }
+            $tenantOk = $user->isSuperAdmin() || $book->tenant_id === null || (int) $book->tenant_id === (int) $user->tenant_id;
+            $allowed = $user->isAdmin() || $book->is_public || (int) $book->creator_id === (int) $user->id;
+        }
+        if (! ($tenantOk && $allowed)) {
+            throw ValidationException::withMessages([$field => ['无权使用该项配置']]);
+        }
+    }
+
+    protected function ensureOwner(Character $character): void
+    {
+        $user = $this->user();
+        if (! $user || (! $user->isAdmin() && (int) $character->creator_id !== (int) $user->id)) {
+            abort(403, '只能管理自己的角色卡');
+        }
+    }
+
+    public function store(): JsonResponse
+    {
+        $this->authorizeWrite();
+        $data = $this->validated('store');
+        $user = $this->user();
+        if ($user && ! $user->isSuperAdmin() && $user->tenant_id) {
+            $data['tenant_id'] = $user->tenant_id;
+        }
+        $data['creator_id'] = $user->id;
+        if (empty($data['visibility'])) {
+            $data['visibility'] = 'private';
+        }
+        if (empty($data['status'])) {
+            $data['status'] = 'draft';
+        }
+        $model = Character::create($data);
+        $this->afterWrite('create', $model);
+
+        return $this->success(new CharacterResource($model->fresh(['tags', 'creator'])), '创建成功', 201);
+    }
+
+    public function update(int $id): JsonResponse
+    {
+        $this->authorizeWrite();
+        $model = $this->query()->findOrFail($id);
+        $this->ensureOwner($model);
+        $data = $this->validated('update');
+        $model->update($data);
+        $this->afterWrite('update', $model);
+
+        return $this->success(new CharacterResource($model->fresh(['tags', 'creator'])), '更新成功');
+    }
+
+    public function destroy(int $id): JsonResponse
+    {
+        $this->authorizeWrite();
+        $model = $this->query()->findOrFail($id);
+        $this->ensureOwner($model);
+        $model->delete();
+        $this->afterWrite('delete', $model);
+
+        return $this->success(null, '删除成功');
+    }
+
     protected function afterWrite(string $action, $model): void
     {
-        if (request()->filled('tag_ids')) {
-            $model->tags()->sync(request()->input('tag_ids', []));
+        if (request()->has('tag_ids')) {
+            $ids = request()->input('tag_ids', []);
+            $model->tags()->sync(is_array($ids) ? array_values(array_unique(array_map('intval', $ids))) : []);
         }
 
         event(new ResourceChanged(
@@ -92,19 +218,57 @@ class CharacterController extends CrudController
         ));
     }
 
-    public function publish(int $id): JsonResponse
+    public function publish(int $id, TaskProgressService $tasks): JsonResponse
     {
         $this->authorizeWrite();
         $character = $this->query()->findOrFail($id);
+        $this->ensureOwner($character);
+        $user = $this->user();
+
+        if (! $user->isAdmin()) {
+            if (trim((string) $character->name) === '') {
+                return $this->fail('请先填写角色名称', 422);
+            }
+            if (mb_strlen(trim((string) $character->creator_notes)) < 32) {
+                return $this->fail('发布前请先填写至少 32 个字的创作者备注', 422);
+            }
+            if (trim((string) $character->description) === '' && trim((string) $character->first_mes) === '') {
+                return $this->fail('发布前请至少填写角色描述或开场白', 422);
+            }
+        }
+
+        $visibility = in_array($character->visibility, ['private', 'unlisted', 'public'], true)
+            ? $character->visibility
+            : 'public';
+
         $character->update([
             'status' => 'published',
-            'visibility' => 'public',
+            'visibility' => $visibility,
             'published_at' => $character->published_at ?? now(),
         ]);
         $this->afterWrite('publish', $character);
-        $this->audit('character.publish', 'character', $character->id, ['name' => $character->name]);
+        $this->audit('character.publish', 'character', $character->id, [
+            'name' => $character->name,
+            'visibility' => $visibility,
+        ]);
+        if ((int) $character->creator_id === (int) $user->id) {
+            $tasks->bump($user, 'publish_card', 1);
+        }
 
-        return $this->success(new CharacterResource($character->fresh()), '发布成功');
+        return $this->success(new CharacterResource($character->fresh(['tags', 'creator'])), '发布成功');
+    }
+
+    /** 下架回草稿：仅本人或管理员 */
+    public function unpublish(int $id): JsonResponse
+    {
+        $this->authorizeWrite();
+        $character = $this->query()->findOrFail($id);
+        $this->ensureOwner($character);
+        $character->update(['status' => 'draft']);
+        $this->afterWrite('unpublish', $character);
+        $this->audit('character.unpublish', 'character', $character->id, ['name' => $character->name]);
+
+        return $this->success(new CharacterResource($character->fresh(['tags', 'creator'])), '已下架为草稿');
     }
 
     /**

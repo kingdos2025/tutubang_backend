@@ -39,7 +39,7 @@ class ChatSession extends Model
 
     public function connection()
     {
-        return $this->belongsTo(ApiConnection::class);
+        return $this->belongsTo(ApiConnection::class, 'api_connection_id');
     }
 
     public function messages()

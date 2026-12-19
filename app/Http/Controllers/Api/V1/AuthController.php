@@ -7,6 +7,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Models\UserProfile;
 use App\Models\WalletAccount;
+use App\Services\TaskProgressService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -51,6 +52,9 @@ class AuthController extends ApiController
             'display_name' => $user->name,
         ]);
         WalletAccount::firstOrCreate(['user_id' => $user->id]);
+        if ($inviter) {
+            app(TaskProgressService::class)->bump($inviter, 'invite', 1);
+        }
 
         Auth::login($user);
         $token = $user->createToken('xiangcaoai-'.Str::limit($request->userAgent() ?? 'web', 40), $this->abilitiesFor($user));

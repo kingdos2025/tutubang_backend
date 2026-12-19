@@ -35,8 +35,6 @@ class MediaUploadController extends ApiController
 
     public function store(Request $request): JsonResponse
     {
-        $this->requireAdmin();
-
         $data = $request->validate([
             'file' => 'required|file|image|mimes:jpg,jpeg,png,webp,gif|max:8192',
             'scope' => 'nullable|string|in:characters,worldbooks',
@@ -44,6 +42,14 @@ class MediaUploadController extends ApiController
 
         $file = $request->file('file');
         $scope = $data['scope'] ?? 'characters';
+        $user = $this->user();
+        if (! $user) {
+            abort(401, '请先登录');
+        }
+        // 普通登录用户只能上传自己的角色卡封面 / 头像素材；世界书封面等其它范围仍限管理员。
+        if ($scope !== 'characters' && ! $user->isAdmin()) {
+            abort(403, '仅管理员可上传该类型的图片');
+        }
         $mime = (string) $file->getMimeType();
         $ext = self::MIME_EXT[$mime] ?? null;
         if ($ext === null) {

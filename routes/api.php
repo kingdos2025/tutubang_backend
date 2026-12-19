@@ -68,7 +68,11 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
         Route::get('tags', [CharacterController::class, 'tags']);
         Route::post('characters/import', [CharacterController::class, 'import']);
         Route::post('characters/{character}/publish', [CharacterController::class, 'publish']);
+        Route::post('characters/{character}/unpublish', [CharacterController::class, 'unpublish']);
         Route::apiResource('characters', CharacterController::class);
+
+        // 普通登录用户的图片上传（目前开放角色卡封面 / 头像素材）
+        Route::post('uploads/image', [AdminMediaUploadController::class, 'store']);
 
         Route::get('world-books/{world_book}/entries', [WorldBookController::class, 'entries']);
         Route::post('world-books/{world_book}/entries', [WorldBookController::class, 'storeEntry']);
@@ -79,12 +83,20 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
 
         Route::get('chats/{chat}/messages', [ChatController::class, 'messages']);
         Route::post('chats/{chat}/messages', [ChatController::class, 'send']);
+        Route::post('chats/{chat}/regenerate', [ChatController::class, 'regenerate']);
+        Route::delete('chats/{chat}/messages/last', [ChatController::class, 'withdrawLast']);
         Route::post('chats/{chat}/stop', [ChatController::class, 'stop']);
+        Route::patch('chats/{chat}', [ChatController::class, 'updateSettings']);
+        Route::put('chats/{chat}', [ChatController::class, 'updateSettings']);
+        Route::delete('chats/{chat}', [ChatController::class, 'destroy']);
+        Route::get('chat/options', [ChatController::class, 'options']);
         Route::apiResource('chats', ChatController::class)->only(['index', 'store', 'show']);
 
         Route::apiResource('membership-plans', MembershipPlanController::class);
         Route::apiResource('orders', OrderController::class)->only(['index', 'show', 'store']);
         Route::post('orders/{order}/cancel', [OrderController::class, 'cancel']);
+        Route::post('orders/{order}/submit-tx', [OrderController::class, 'submitTx']);
+        Route::get('payment-options', [OrderController::class, 'paymentOptions']);
         Route::get('wallet', [WalletController::class, 'show']);
         Route::get('wallet/transactions', [WalletController::class, 'transactions']);
         Route::post('wallet/adjust', [WalletController::class, 'adjust']);
@@ -184,7 +196,7 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
         });
     });
 
-    Route::post('payments/callback', [OrderController::class, 'callback']);
+    // 注意：不提供无签名的 /payments/callback。所有支付结果必须由服务端向渠道/链上查证后入账。
 
     // 生成媒体文件（公开只读，UUID 文件名）
     Route::get('media/images/{file}', [GenerationController::class, 'imageFile']);

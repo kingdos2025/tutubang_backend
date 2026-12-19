@@ -13,77 +13,83 @@ use App\Services\WalletService;
 use App\Services\TaskProgressService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 
 class TaskController extends ApiController
 {
-    protected function periodKey(Task $task): string
-    {
-        return match ($task->period) {
-            'daily' => now()->format('Y-m-d'),
-            'weekly' => now()->startOfWeek()->format('Y-W'),
-            default => 'once',
-        };
-    }
-
-    public function index(): JsonResponse
+    public function index(TaskProgressService $tasks): JsonResponse
     {
         $user = $this->user();
-        $tasks = Task::query()
+        $rows = Task::query()
             ->where('is_active', true)
             ->where(function ($q) use ($user) {
                 $q->whereNull('tenant_id')->orWhere('tenant_id', $user->tenant_id);
             })
             ->with(['userTasks' => fn ($q) => $q->where('user_id', $user->id)])
             ->orderBy('sort_order')
+            ->orderBy('id')
             ->get()
-            ->filter(function (Task $task) use ($user) {
+            ->filter(function (Task $task) use ($user, $tasks) {
                 if ($task->vip_only && ! $user->vip_until?->isFuture()) {
                     return false;
                 }
-                $key = $this->periodKey($task);
+                $key = $tasks->periodKey($task);
                 $progress = $task->userTasks->firstWhere('period_key', $key);
-
                 if (! $progress) {
-                    UserTask::create([
-                        'user_id' => $user->id,
-                        'task_id' => $task->id,
-                        'period_key' => $key,
-                        'target_value' => $task->target_value,
-                    ]);
+                    UserTask::firstOrCreate(
+                        ['user_id' => $user->id, 'task_id' => $task->id, 'period_key' => $key],
+                        ['progress' => 0, 'target_value' => $task->target_value, 'status' => 'progress'],
+                    );
                     $task->load(['userTasks' => fn ($q) => $q->where('user_id', $user->id)]);
-                } elseif ($task->period === 'daily' && $progress->created_at?->isBefore(now()->startOfDay())) {
-                    $progress->update(['progress' => 0, 'status' => 'progress', 'claimed_at' => null]);
                 }
 
                 return true;
             })
             ->values();
 
-        return $this->success(TaskResource::collection($tasks));
+        return $this->success(TaskResource::collection($rows));
     }
 
-    public function claim(int $id, WalletService $wallet): JsonResponse
+    public function claim(int $id, WalletService $wallet, TaskProgressService $tasks): JsonResponse
     {
         $user = $this->user();
-        $task = Task::query()->findOrFail($id);
-        $key = $this->periodKey($task);
+        $task = Task::query()
+            ->where('is_active', true)
+            ->where(function ($q) use ($user): void {
+                $q->whereNull('tenant_id')->orWhere('tenant_id', $user->tenant_id);
+            })
+            ->findOrFail($id);
+        if ($task->vip_only && ! $user->vip_until?->isFuture()) {
+            return $this->fail('该任务仅限有效会员领取', 422);
+        }
+        $key = $tasks->periodKey($task);
         $progress = UserTask::where('user_id', $user->id)
             ->where('task_id', $task->id)
             ->where('period_key', $key)
-            ->firstOrFail();
-
+            ->first();
+        if (! $progress) {
+            return $this->fail('任务尚未开始，请刷新任务列表后重试', 422);
+        }
         if ($progress->status === 'claimed') {
             return $this->fail('奖励已领取', 409);
         }
-        if ($progress->status !== 'claim') {
-            return $this->fail('任务尚未完成', 422);
-        }
 
-        // 领取状态与钱包入账必须同一事务：任何一步失败都回滚，避免「已领取但没到账」
-        DB::transaction(function () use ($progress, $wallet, $user, $task): void {
-            $progress->update(['status' => 'claimed', 'claimed_at' => now()]);
-            $wallet->credit($user, $task->reward_asset, (int) $task->reward_amount, 'reward', 'task', $task->id, $task->title);
-        });
+        try {
+            DB::transaction(function () use ($progress, $wallet, $user, $task): void {
+                // 行锁 + 二次状态断言：并发两次领取时只有第一个事务能把 claim 改成 claimed。
+                $locked = UserTask::whereKey($progress->id)->lockForUpdate()->firstOrFail();
+                if ($locked->status === 'claimed') {
+                    throw new RuntimeException('奖励已领取');
+                }
+                if ($locked->status !== 'claim') {
+                    throw new RuntimeException('任务尚未完成');
+                }
+                $locked->update(['status' => 'claimed', 'claimed_at' => now()]);
+                $wallet->credit($user, $task->reward_asset, (int) $task->reward_amount, 'reward', 'task', $task->id, $task->title);
+            });
+        } catch (RuntimeException $e) {
+            return $this->fail($e->getMessage(), str_contains($e->getMessage(), '已领取') ? 409 : 422);
+        }
 
         $notification = Notification::create([
             'tenant_id' => $user->tenant_id,
@@ -110,13 +116,13 @@ class TaskController extends ApiController
         ], '领取成功');
     }
 
-    public function progress(int $id): JsonResponse
+    public function progress(int $id, TaskProgressService $tasks): JsonResponse
     {
         $user = $this->user();
         $task = Task::query()->findOrFail($id);
         $progress = UserTask::where('user_id', $user->id)
             ->where('task_id', $task->id)
-            ->where('period_key', $this->periodKey($task))
+            ->where('period_key', $tasks->periodKey($task))
             ->first();
 
         return $this->success($progress ? new GenericResource($progress) : null);

@@ -193,13 +193,20 @@ class PromptAssemblyService
     private function variables($character, $user): array
     {
         $now = now();
+        $prefs = is_array($user?->preferences) ? $user->preferences : [];
+        $personaName = trim((string) ($prefs['persona_name'] ?? ''));
+        $userName = $personaName !== ''
+            ? $personaName
+            : (string) ($user?->profile?->display_name ?: $user?->name ?: '用户');
 
         return [
             'char' => (string) ($character->name ?? '助手'),
-            'user' => (string) ($user?->profile?->display_name ?: $user?->name ?: '用户'),
+            'charIfNotGroup' => (string) ($character->name ?? '助手'),
+            'user' => $userName,
             'date' => $now->toDateString(),
             'time' => $now->format('H:i'),
             'datetime' => $now->toDateTimeString(),
+            'personaName' => $userName,
         ];
     }
 
@@ -211,9 +218,11 @@ class PromptAssemblyService
 
         return strtr($text, [
             '{{char}}' => $variables['char'],
+            '{{charIfNotGroup}}' => $variables['charIfNotGroup'],
             '{{user}}' => $variables['user'],
             '{{charName}}' => $variables['char'],
             '{{userName}}' => $variables['user'],
+            '{{personaName}}' => $variables['personaName'],
             '{{date}}' => $variables['date'],
             '{{time}}' => $variables['time'],
             '{{datetime}}' => $variables['datetime'],
@@ -266,11 +275,10 @@ class PromptAssemblyService
         if ($entry->constant) {
             return true;
         }
-        if (! $entry->selective) {
-            return false;
-        }
-        $keys = $this->flattenKeys([$entry->keys, $entry->keysecondary]);
-        if ($keys === []) {
+        // 主关键词：普通条目（keys 命中即触发）与角色卡内嵌 character_book 条目都走这里。
+        // 之前错误地要求 selective=true 才触发，导致默认 selective=false 的条目永远不生效。
+        $primaryKeys = $this->flattenKeys([$entry->keys]);
+        if ($primaryKeys === []) {
             return false;
         }
 
@@ -278,20 +286,34 @@ class PromptAssemblyService
         $wholeWords = (bool) $entry->match_whole_words;
         $text = $caseSensitive ? $scanText : mb_strtolower($scanText);
 
-        foreach ($keys as $key) {
-            if (! $caseSensitive) {
-                $key = mb_strtolower($key);
-            }
-            if ($wholeWords) {
-                if (preg_match('/(?<![\p{L}\p{N}_])'.preg_quote($key, '/').'(?![\p{L}\p{N}_])/u', $text)) {
+        $matchesAny = function (array $keys) use ($text, $caseSensitive, $wholeWords): bool {
+            foreach ($keys as $key) {
+                $needle = $caseSensitive ? $key : mb_strtolower($key);
+                if ($wholeWords) {
+                    if (preg_match('/(?<![\p{L}\p{N}_])'.preg_quote($needle, '/').'(?![\p{L}\p{N}_])/u', $text)) {
+                        return true;
+                    }
+                } elseif ($needle !== '' && str_contains($text, $needle)) {
                     return true;
                 }
-            } elseif (str_contains($text, $key)) {
-                return true;
+            }
+
+            return false;
+        };
+
+        if (! $matchesAny($primaryKeys)) {
+            return false;
+        }
+
+        // selective：在命中主关键词的同时还要命中至少一个 keysecondary（SillyTavern 0 = AND ANY）。
+        if ($entry->selective) {
+            $secondaryKeys = $this->flattenKeys([$entry->keysecondary]);
+            if ($secondaryKeys !== [] && ! $matchesAny($secondaryKeys)) {
+                return false;
             }
         }
 
-        return false;
+        return true;
     }
 
     private function flattenKeys($keys): array
@@ -364,7 +386,11 @@ class PromptAssemblyService
                 $content = (string) ($character->mes_example ?? '');
                 break;
             case 'personaDescription':
-                $content = (string) ($user?->profile?->bio ?? '');
+                $prefs = is_array($user?->preferences) ? $user->preferences : [];
+                $content = trim((string) ($prefs['persona_description'] ?? ''));
+                if ($content === '') {
+                    $content = (string) ($user?->profile?->bio ?? '');
+                }
                 break;
             case 'impersonate':
                 $content = (string) ($preset->impersonation_prompt ?? '');
