@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\V1\PaymentChannelController;
 use App\Http\Controllers\Api\V1\PluginController;
 use App\Http\Controllers\Api\V1\PreferenceController;
 use App\Http\Controllers\Api\V1\PromptTemplateController;
+use App\Http\Controllers\Api\V1\PublicController;
 use App\Http\Controllers\Api\V1\TagController;
 use App\Http\Controllers\Api\V1\TaskController;
 use App\Http\Controllers\Api\V1\WalletController;
@@ -34,6 +35,14 @@ Route::prefix('v1')->group(function (): void {
             Route::get('me', [AuthController::class, 'me']);
             Route::get('tenants', [AuthController::class, 'tenants']);
         });
+    });
+
+    // 公开只读接口（游客可访问）：首页预览角色，无需登录即可浏览。
+    // 写操作与任何用户数据仍全部走 auth:sanctum 组内。
+    Route::prefix('public')->group(function (): void {
+        Route::get('characters', [PublicController::class, 'characters']);
+        Route::get('characters/{id}', [PublicController::class, 'character']);
+        Route::get('tags', [PublicController::class, 'tags']);
     });
 
     Route::middleware(['auth:sanctum', 'active'])->group(function (): void {
