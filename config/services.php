@@ -35,4 +35,17 @@ return [
         ],
     ],
 
+    /*
+    | 对话模型上游（MiniMax Open Platform，OpenAI 兼容 /v1/chat/completions）
+    | 密钥只存在服务端 .env 与 api_connections 的加密列，绝不下发前端。
+    */
+    'minimax' => [
+        'api_key' => env('MINIMAX_API_KEY'),
+        'base_url' => env('MINIMAX_BASE_URL', 'https://api.minimaxi.com/v1'),
+        'model' => env('MINIMAX_MODEL', 'MiniMax-M3.1-Flash'),
+        // 多模态（图像 image-01 / 语音 speech-2.8-hd）国内站域名。
+        // 实测本机 PHP cURL 对 api.minimax.cn 缺中间证书（cURL error 60），api.minimaxi.com 证书链完整且同一把 key 可用。
+        'media_base_url' => env('MINIMAX_MEDIA_BASE_URL', 'https://api.minimaxi.com'),
+    ],
+
 ];

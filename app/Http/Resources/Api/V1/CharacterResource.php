@@ -1,0 +1,55 @@
+<?php
+
+namespace App\Http\Resources\Api\V1;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class CharacterResource extends JsonResource
+{
+    public function toArray(Request $request): array
+    {
+        return [
+            'id' => $this->id,
+            'tenant_id' => $this->tenant_id,
+            'creator_id' => $this->creator_id,
+            'name' => $this->name,
+            'slug' => $this->slug,
+            'description' => $this->description,
+            'creator_notes' => $this->creator_notes,
+            'personality' => $this->personality,
+            'scenario' => $this->scenario,
+            'first_mes' => $this->first_mes,
+            'mes_example' => $this->mes_example,
+            'system_prompt' => $this->system_prompt,
+            'post_history_instructions' => $this->post_history_instructions,
+            'alternate_greetings' => $this->alternate_greetings,
+            'avatar_url' => $this->avatar_url,
+            'cover_url' => $this->cover_url,
+            'character_version' => $this->character_version,
+            'spec' => $this->spec,
+            'spec_version' => $this->spec_version,
+            'visibility' => $this->visibility,
+            'status' => $this->status,
+            'nsfw' => (bool) $this->nsfw,
+            'lead' => $this->lead ?: 'female',
+            'creator_name' => $this->whenLoaded('creator', fn () => $this->creator?->name),
+            'language' => $this->language,
+            'default_preset_id' => $this->default_preset_id,
+            'default_world_book_id' => $this->default_world_book_id,
+            'likes_count' => $this->likes_count,
+            'chats_count' => $this->chats_count,
+            'views_count' => $this->views_count,
+            'favorites_count' => $this->favorites_count,
+            'rating' => $this->rating,
+            'published_at' => optional($this->published_at)->toISOString(),
+            'tags' => $this->whenLoaded('tags', fn () => $this->tags->map(fn ($tag) => [
+                'id' => $tag->id,
+                'name' => $tag->name,
+                'slug' => $tag->slug,
+            ])),
+            'created_at' => optional($this->created_at)->toISOString(),
+            'updated_at' => optional($this->updated_at)->toISOString(),
+        ];
+    }
+}

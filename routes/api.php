@@ -1,0 +1,110 @@
+<?php
+
+use App\Http\Controllers\Api\V1\Admin\UserController as AdminUserController;
+use App\Http\Controllers\Api\V1\AdminAuditLogController;
+use App\Http\Controllers\Api\V1\AdminTaskController;
+use App\Http\Controllers\Api\V1\ApiConnectionController;
+use App\Http\Controllers\Api\V1\AmbassadorController;
+use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\CharacterController;
+use App\Http\Controllers\Api\V1\ChatController;
+use App\Http\Controllers\Api\V1\CommunityController;
+use App\Http\Controllers\Api\V1\GenerationController;
+use App\Http\Controllers\Api\V1\MembershipPlanController;
+use App\Http\Controllers\Api\V1\ModelPresetController;
+use App\Http\Controllers\Api\V1\OrderController;
+use App\Http\Controllers\Api\V1\PaymentChannelController;
+use App\Http\Controllers\Api\V1\PluginController;
+use App\Http\Controllers\Api\V1\PreferenceController;
+use App\Http\Controllers\Api\V1\PromptTemplateController;
+use App\Http\Controllers\Api\V1\TagController;
+use App\Http\Controllers\Api\V1\TaskController;
+use App\Http\Controllers\Api\V1\WalletController;
+use App\Http\Controllers\Api\V1\WorldBookController;
+use Illuminate\Support\Facades\Route;
+
+Route::prefix('v1')->group(function (): void {
+    Route::prefix('auth')->group(function (): void {
+        Route::post('register', [AuthController::class, 'register']);
+        Route::post('login', [AuthController::class, 'login']);
+
+        Route::middleware(['auth:sanctum', 'active'])->group(function (): void {
+            Route::post('logout', [AuthController::class, 'logout']);
+            Route::get('me', [AuthController::class, 'me']);
+            Route::get('tenants', [AuthController::class, 'tenants']);
+        });
+    });
+
+    Route::middleware(['auth:sanctum', 'active'])->group(function (): void {
+        Route::get('tags', [CharacterController::class, 'tags']);
+        Route::post('characters/import', [CharacterController::class, 'import']);
+        Route::post('characters/{character}/publish', [CharacterController::class, 'publish']);
+        Route::apiResource('characters', CharacterController::class);
+
+        Route::get('world-books/{world_book}/entries', [WorldBookController::class, 'entries']);
+        Route::post('world-books/{world_book}/entries', [WorldBookController::class, 'storeEntry']);
+        Route::put('world-books/{world_book}/entries/{entry}', [WorldBookController::class, 'updateEntry']);
+        Route::delete('world-books/{world_book}/entries/{entry}', [WorldBookController::class, 'destroyEntry']);
+        Route::apiResource('world-books', WorldBookController::class);
+
+        Route::get('chats/{chat}/messages', [ChatController::class, 'messages']);
+        Route::post('chats/{chat}/messages', [ChatController::class, 'send']);
+        Route::post('chats/{chat}/stop', [ChatController::class, 'stop']);
+        Route::apiResource('chats', ChatController::class)->only(['index', 'store', 'show']);
+
+        Route::apiResource('membership-plans', MembershipPlanController::class);
+        Route::apiResource('orders', OrderController::class)->only(['index', 'show', 'store']);
+        Route::post('orders/{order}/cancel', [OrderController::class, 'cancel']);
+        Route::get('wallet', [WalletController::class, 'show']);
+        Route::get('wallet/transactions', [WalletController::class, 'transactions']);
+        Route::post('wallet/adjust', [WalletController::class, 'adjust']);
+
+        Route::get('tasks', [TaskController::class, 'index']);
+        Route::post('tasks/sign-in', [TaskController::class, 'signIn']);
+        Route::get('tasks/{task}/progress', [TaskController::class, 'progress']);
+        Route::post('tasks/{task}/claim', [TaskController::class, 'claim']);
+
+        Route::get('leaderboard', [CommunityController::class, 'leaderboard']);
+        Route::get('authors', [CommunityController::class, 'authors']);
+        Route::post('follows/{user}', [CommunityController::class, 'follow']);
+        Route::delete('follows/{user}', [CommunityController::class, 'unfollow']);
+        Route::post('favorites/{character}', [CommunityController::class, 'favorite']);
+        Route::delete('favorites/{character}', [CommunityController::class, 'unfavorite']);
+        Route::get('notifications', [CommunityController::class, 'notifications']);
+        Route::put('notifications/{notification}/read', [CommunityController::class, 'markRead']);
+
+        // AI 绘图 / 语音合成（MiniMax 多模态，从 SillyTavern 迁移）
+        Route::get('media/options', [GenerationController::class, 'options']);
+        Route::get('images', [GenerationController::class, 'images']);
+        Route::post('images/generate', [GenerationController::class, 'generateImage']);
+        Route::get('voices', [GenerationController::class, 'voices']);
+        Route::post('voices/generate', [GenerationController::class, 'generateVoice']);
+
+        // 大使中心统计 / 用户偏好（设置）
+        Route::get('ambassador/stats', [AmbassadorController::class, 'stats']);
+        Route::get('preferences', [PreferenceController::class, 'show']);
+        Route::put('preferences', [PreferenceController::class, 'update']);
+
+        Route::prefix('admin')->middleware('admin')->group(function (): void {
+            Route::apiResource('api-connections', ApiConnectionController::class);
+            Route::post('api-connections/{api_connection}/test', [ApiConnectionController::class, 'test']);
+            Route::apiResource('presets', ModelPresetController::class);
+            Route::apiResource('prompts', PromptTemplateController::class);
+            Route::apiResource('plugins', PluginController::class);
+            Route::post('plugins/{plugin}/toggle', [PluginController::class, 'toggle']);
+            Route::put('plugins/{plugin}/settings', [PluginController::class, 'settings']);
+            Route::apiResource('payment-channels', PaymentChannelController::class);
+            Route::apiResource('tags', TagController::class)->except(['index']);
+            Route::apiResource('admin-tasks', AdminTaskController::class);
+            Route::apiResource('users', AdminUserController::class)->only(['index', 'show', 'update', 'destroy']);
+            Route::post('notifications', [CommunityController::class, 'notify']);
+            Route::get('audit-logs', [AdminAuditLogController::class, 'index']);
+        });
+    });
+
+    Route::post('payments/callback', [OrderController::class, 'callback']);
+
+    // 生成媒体文件（公开只读，UUID 文件名）
+    Route::get('media/images/{file}', [GenerationController::class, 'imageFile']);
+    Route::get('media/voices/{file}', [GenerationController::class, 'voiceFile']);
+});
