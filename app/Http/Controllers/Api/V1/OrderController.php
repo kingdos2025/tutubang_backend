@@ -44,7 +44,7 @@ class OrderController extends ApiController
         $user = $this->user();
         $channels = PaymentChannel::query()
             ->where('enabled', true)
-            ->where('driver', UsdtPaymentService::DRIVER)
+            ->whereIn('driver', ['manual', UsdtPaymentService::DRIVER])
             ->where(function ($q) use ($user): void {
                 $q->whereNull('tenant_id');
                 if ($user?->tenant_id) {
@@ -53,7 +53,9 @@ class OrderController extends ApiController
             })
             ->orderBy('priority')
             ->orderBy('id')
-            ->get();
+            ->get()
+            ->filter(fn (PaymentChannel $channel): bool => $channel->driver === UsdtPaymentService::DRIVER)
+            ->values();
 
         $public = [];
         foreach ($channels as $channel) {
@@ -105,9 +107,9 @@ class OrderController extends ApiController
             return $this->fail('套餐不存在或已下架', 422);
         }
 
-        $query = PaymentChannel::query()
+        $candidates = PaymentChannel::query()
             ->where('enabled', true)
-            ->where('driver', UsdtPaymentService::DRIVER)
+            ->whereIn('driver', ['manual', UsdtPaymentService::DRIVER])
             ->where(function ($q) use ($user): void {
                 $q->whereNull('tenant_id');
                 if ($user?->tenant_id) {
@@ -116,9 +118,12 @@ class OrderController extends ApiController
             })
             ->orderBy('priority')
             ->orderBy('id');
+        $channels = $candidates->get()
+            ->filter(fn (PaymentChannel $channel): bool => $channel->driver === UsdtPaymentService::DRIVER)
+            ->values();
         $channel = ! empty($data['payment_channel_id'])
-            ? (clone $query)->find($data['payment_channel_id'])
-            : $query->first();
+            ? $channels->firstWhere('id', (int) $data['payment_channel_id'])
+            : $channels->first();
         if (! $channel) {
             return $this->fail('USDT 充值渠道尚未开通，请联系管理员在后台「支付渠道」配置 USDT (TRC-20) 收款地址并启用', 503);
         }
