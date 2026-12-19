@@ -36,7 +36,10 @@ xiangcaoai (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
 | extensions | `plugins` + `plugin_settings` | 租户级与用户级配置分离 |
 | `swipes` / chat jsonl | `chat_messages.swipes` | 同一消息多版本，配合 `active_swipe` |
 
-`api_connections.provider` 可选 `openai / minimax / anthropic / gemini / opencode / custom`。选择 `opencode` 时走 OpenCode Console 的 OpenAI 兼容网关 `https://opencode.ai/inference/openai/v1`（Chat Completions）：`base_url` 留空自动使用该地址，`default_model` 留空自动使用 `minimax-m3`。OpenCode 的免费模型只允许官方客户端调用，本站作为外部应用需配置可用的付费模型；OpenCode Go 套餐请把 `base_url` 改为 `https://opencode.ai/inference/go/openai/v1`。
+`api_connections.model_type` 把模型连接分为三类：`chat`（对话模型，默认）、`image`（生图模型）、`tts`（TTS模型）；`/admin/api-connections?model_type=...` 按类型过滤，管理台分别提供「对话模型管理」「生图模型管理」「TTS模型管理」。
+
+- 对话模型：`provider` 可选 `openai / minimax / anthropic / gemini / opencode / custom`；预设与聊天只会绑定/选用 `chat` 连接。选择 `opencode` 时走 OpenCode Console 的 OpenAI 兼容网关 `https://opencode.ai/inference/openai/v1`（Chat Completions）：`base_url` 留空自动使用该地址，`default_model` 留空自动使用 `minimax-m3`。OpenCode 的免费模型只允许官方客户端调用，本站作为外部应用需配置可用的付费模型；OpenCode Go 套餐请把 `base_url` 改为 `https://opencode.ai/inference/go/openai/v1`。
+- 生图 / TTS模型：目前仅开放 `minimax`，`base_url` 留空默认 `https://api.minimaxi.com`，`default_model` 留空分别默认 `image-01` / `speech-2.8-hd`。AI 绘图、语音合成与聊天朗读优先使用对应类型中 `status=active` 且 `priority` 数值最小的连接（平台全局或当前租户）；没有启用连接时回退 `.env` 的 `MINIMAX_API_KEY` / `MINIMAX_MEDIA_BASE_URL`。
 
 ## 4. 数据表清单（31 张业务表）
 

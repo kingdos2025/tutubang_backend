@@ -84,6 +84,7 @@ class DatabaseSeeder extends Seeder
             ['tenant_id' => null, 'name' => '默认 OpenAI 连接'],
             [
                 'provider' => 'openai',
+                'model_type' => 'chat',
                 'base_url' => 'https://api.openai.com/v1',
                 'default_model' => 'gpt-4o-mini',
                 'status' => 'disabled',

@@ -14,6 +14,7 @@ class ApiConnectionResource extends JsonResource
             'tenant_id' => $this->tenant_id,
             'name' => $this->name,
             'provider' => $this->provider,
+            'model_type' => $this->model_type ?: 'chat',
             'base_url' => $this->base_url,
             'default_model' => $this->default_model,
             'has_api_key' => ! empty($this->api_key_encrypted),

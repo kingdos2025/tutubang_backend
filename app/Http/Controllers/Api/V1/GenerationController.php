@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Models\ApiConnection;
 use App\Models\ImageGeneration;
 use App\Models\VoiceGeneration;
 use App\Services\MiniMaxMediaService;
@@ -25,14 +26,52 @@ class GenerationController extends ApiController
     /** GET /media/options —— 供前端展示可选模型 / 比例 / 音色 */
     public function options(): JsonResponse
     {
+        $imageConnection = $this->activeConnection(ApiConnection::TYPE_IMAGE);
+        $ttsConnection = $this->activeConnection(ApiConnection::TYPE_TTS);
+        $imageConfigured = $this->media->using($imageConnection)->configured();
+        $ttsConfigured = $this->media->using($ttsConnection)->configured();
+
         return $this->success([
-            'configured' => $this->media->configured(),
-            'image_models' => MiniMaxMediaService::IMAGE_MODELS,
+            'configured' => $imageConfigured || $ttsConfigured,
+            'image_configured' => $imageConfigured,
+            'tts_configured' => $ttsConfigured,
+            'image_models' => $this->mediaModels(MiniMaxMediaService::IMAGE_MODELS, $imageConnection),
             'aspect_ratios' => MiniMaxMediaService::ASPECT_RATIOS,
-            'tts_models' => MiniMaxMediaService::TTS_MODELS,
+            'tts_models' => $this->mediaModels(MiniMaxMediaService::TTS_MODELS, $ttsConnection),
             'voices' => MiniMaxMediaService::VOICES,
             'formats' => ['mp3', 'wav', 'flac'],
         ]);
+    }
+
+    /** 取当前用户可用的、已启用的模型连接（平台全局或所属租户，优先级数值越小越优先） */
+    protected function activeConnection(string $type): ?ApiConnection
+    {
+        $tenantId = $this->tenantId();
+
+        return ApiConnection::query()
+            ->where('model_type', $type)
+            ->where('status', 'active')
+            ->where(function ($query) use ($tenantId): void {
+                $query->whereNull('tenant_id');
+                if ($tenantId !== null) {
+                    $query->orWhere('tenant_id', $tenantId);
+                }
+            })
+            ->orderBy('priority')
+            ->orderBy('id')
+            ->first();
+    }
+
+    /**
+     * @param  array<int, string>  $models
+     * @return array<int, string>
+     */
+    protected function mediaModels(array $models, ?ApiConnection $connection): array
+    {
+        return array_values(array_unique(array_filter(array_merge(
+            $models,
+            [$connection?->default_model],
+        ))));
     }
 
     /* ----------------------------- 图像 ----------------------------- */
@@ -74,23 +113,31 @@ class GenerationController extends ApiController
         // MiniMax 生图通常 15–35s，PHP 内置服务器默认 max_execution_time=30s，需要显式放宽
         @set_time_limit(300);
 
+        $connection = $this->activeConnection(ApiConnection::TYPE_IMAGE);
+        $media = $this->media->using($connection);
+        $models = $this->mediaModels(MiniMaxMediaService::IMAGE_MODELS, $connection);
         $data = $request->validate([
             'prompt' => 'required|string|max:1500',
-            'model' => ['nullable', 'string', Rule::in(MiniMaxMediaService::IMAGE_MODELS)],
+            'model' => ['nullable', 'string', Rule::in($models)],
             'aspect_ratio' => ['nullable', 'string', Rule::in(MiniMaxMediaService::ASPECT_RATIOS)],
             'n' => 'nullable|integer|min:1|max:4',
             'prompt_optimizer' => 'nullable|boolean',
         ]);
 
-        if (! $this->media->configured()) {
-            return $this->fail('未配置 MINIMAX_API_KEY，无法生成图片', 503);
+        if (! $media->configured()) {
+            return $this->fail(
+                $connection
+                    ? '当前生图模型连接未配置 API Key，无法生成图片'
+                    : '未配置 MINIMAX_API_KEY，无法生成图片',
+                503,
+            );
         }
 
         $record = ImageGeneration::create([
             'tenant_id' => $this->tenantId(),
             'user_id' => $this->user()->id,
             'prompt' => trim($data['prompt']),
-            'model' => $data['model'] ?? 'image-01',
+            'model' => $data['model'] ?? ($connection?->default_model ?: ApiConnection::IMAGE_DEFAULT_MODEL),
             'aspect_ratio' => $data['aspect_ratio'] ?? '1:1',
             'n' => (int) ($data['n'] ?? 1),
             'prompt_optimizer' => array_key_exists('prompt_optimizer', $data) ? (bool) $data['prompt_optimizer'] : true,
@@ -98,7 +145,7 @@ class GenerationController extends ApiController
         ]);
 
         try {
-            $result = $this->media->generateImages(
+            $result = $media->generateImages(
                 $record->prompt,
                 $record->model,
                 $record->aspect_ratio,
@@ -161,19 +208,27 @@ class GenerationController extends ApiController
     {
         @set_time_limit(180);
 
+        $connection = $this->activeConnection(ApiConnection::TYPE_TTS);
+        $media = $this->media->using($connection);
         $voiceIds = array_column(MiniMaxMediaService::VOICES, 'id');
+        $models = $this->mediaModels(MiniMaxMediaService::TTS_MODELS, $connection);
         $data = $request->validate([
             'text' => 'required|string|max:2000',
             'voice_id' => ['nullable', 'string', Rule::in($voiceIds)],
-            'model' => ['nullable', 'string', Rule::in(MiniMaxMediaService::TTS_MODELS)],
+            'model' => ['nullable', 'string', Rule::in($models)],
             'speed' => 'nullable|numeric|min:0.5|max:2',
             'volume' => 'nullable|numeric|min:0.1|max:10',
             'pitch' => 'nullable|integer|min:-12|max:12',
             'format' => ['nullable', 'string', Rule::in(['mp3', 'wav', 'flac'])],
         ]);
 
-        if (! $this->media->configured()) {
-            return $this->fail('未配置 MINIMAX_API_KEY，无法生成语音', 503);
+        if (! $media->configured()) {
+            return $this->fail(
+                $connection
+                    ? '当前 TTS 模型连接未配置 API Key，无法生成语音'
+                    : '未配置 MINIMAX_API_KEY，无法生成语音',
+                503,
+            );
         }
 
         $text = trim($data['text']);
@@ -185,7 +240,7 @@ class GenerationController extends ApiController
             'tenant_id' => $this->tenantId(),
             'user_id' => $this->user()->id,
             'text' => $text,
-            'model' => $data['model'] ?? 'speech-2.8-hd',
+            'model' => $data['model'] ?? ($connection?->default_model ?: ApiConnection::TTS_DEFAULT_MODEL),
             'voice_id' => $voiceId,
             'voice_name' => $voiceName,
             'speed' => isset($data['speed']) ? (float) $data['speed'] : 1.0,
@@ -196,7 +251,7 @@ class GenerationController extends ApiController
         ]);
 
         try {
-            $result = $this->media->generateSpeech(
+            $result = $media->generateSpeech(
                 $record->text,
                 $record->voice_id,
                 $record->model,
@@ -205,9 +260,9 @@ class GenerationController extends ApiController
                 (int) $record->pitch,
                 $format,
             );
-            File::ensureDirectoryExists($this->media->voicesDir());
+            File::ensureDirectoryExists($media->voicesDir());
             $file = Str::uuid()->toString().'.'.$format;
-            file_put_contents($this->media->voicesDir().DIRECTORY_SEPARATOR.$file, $result['bytes']);
+            file_put_contents($media->voicesDir().DIRECTORY_SEPARATOR.$file, $result['bytes']);
 
             $record->update([
                 'status' => 'completed',

@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Resources\Api\V1\GenericResource;
+use App\Models\ApiConnection;
 use App\Models\ModelPreset;
+use Illuminate\Validation\Rule;
 
 class ModelPresetController extends AdminCrudController
 {
@@ -22,7 +24,15 @@ class ModelPresetController extends AdminCrudController
         $rules = [
             'name' => 'required|string|max:191',
             'description' => 'nullable|string|max:512',
-            'api_connection_id' => 'nullable|integer|exists:api_connections,id',
+            'api_connection_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('api_connections', 'id')->where(
+                    fn ($query) => $query
+                        ->where('model_type', ApiConnection::TYPE_CHAT)
+                        ->whereNull('deleted_at'),
+                ),
+            ],
             'parameters' => 'nullable|array',
             'prompts' => 'nullable|array',
             'prompt_order' => 'nullable|array',
@@ -34,7 +44,9 @@ class ModelPresetController extends AdminCrudController
             'is_public' => 'nullable|boolean',
         ];
         $this->storeRules = $rules;
-        $this->updateRules = collect($rules)->map(fn (string $r): string => 'sometimes|'.$r)->all();
+        $this->updateRules = collect($rules)->map(
+            fn ($rule) => is_array($rule) ? array_merge(['sometimes'], $rule) : 'sometimes|'.$rule,
+        )->all();
     }
 
     protected function validated(string $action): array

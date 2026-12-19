@@ -14,6 +14,7 @@ use App\Services\TaskProgressService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ChatController extends ApiController
@@ -37,7 +38,15 @@ class ChatController extends ApiController
         $data = $request->validate([
             'character_id' => 'nullable|integer|exists:characters,id',
             'preset_id' => 'nullable|integer|exists:model_presets,id',
-            'api_connection_id' => 'nullable|integer|exists:api_connections,id',
+            'api_connection_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('api_connections', 'id')->where(
+                    fn ($query) => $query
+                        ->where('model_type', ApiConnection::TYPE_CHAT)
+                        ->whereNull('deleted_at'),
+                ),
+            ],
             'title' => 'nullable|string|max:191',
             'world_book_ids' => 'nullable|array',
             'context' => 'nullable|array',
@@ -90,13 +99,17 @@ class ChatController extends ApiController
         // 真实动作推进任务：每发一条消息，chat_count 类任务进度 +1（达到目标 → 可领取）
         app(TaskProgressService::class)->bump($this->user(), 'chat_count', 1);
 
-        $connection = $session->connection ?: ApiConnection::query()
-            ->where(function ($q) {
-                $q->whereNull('tenant_id')->orWhere('tenant_id', $this->tenantId());
-            })
-            ->where('status', 'active')
-            ->orderBy('priority')
-            ->first();
+        $connection = $session->connection;
+        if (! $connection || $connection->model_type !== ApiConnection::TYPE_CHAT) {
+            $connection = ApiConnection::query()
+                ->where('model_type', ApiConnection::TYPE_CHAT)
+                ->where(function ($q) {
+                    $q->whereNull('tenant_id')->orWhere('tenant_id', $this->tenantId());
+                })
+                ->where('status', 'active')
+                ->orderBy('priority')
+                ->first();
+        }
 
         if (! $connection || ! $connection->base_url) {
             return response()->stream(function () {

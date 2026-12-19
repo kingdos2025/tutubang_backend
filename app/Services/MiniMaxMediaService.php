@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\ApiConnection;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -36,6 +37,18 @@ class MiniMaxMediaService
         ['id' => 'English_Trustworthy_Man', 'name' => '英文男声', 'lang' => 'en'],
     ];
 
+    /** 生图 / TTS 管理台中已启用的连接；为空时回退 .env 的 MINIMAX_API_KEY / MINIMAX_MEDIA_BASE_URL */
+    protected ?ApiConnection $connection = null;
+
+    /** 绑定本次调用使用的模型连接（克隆实例，避免跨请求污染） */
+    public function using(?ApiConnection $connection): static
+    {
+        $instance = clone $this;
+        $instance->connection = $connection;
+
+        return $instance;
+    }
+
     public function configured(): bool
     {
         return $this->apiKey() !== '';
@@ -43,12 +56,21 @@ class MiniMaxMediaService
 
     public function apiKey(): string
     {
+        if ($this->connection) {
+            return trim((string) $this->connection->api_key_encrypted);
+        }
+
         return trim((string) config('services.minimax.api_key', ''));
     }
 
     /** 图像 / 语音使用国内站域名（默认 api.minimaxi.com，证书链完整）；可用 MINIMAX_MEDIA_BASE_URL 覆盖 */
     public function mediaBaseUrl(): string
     {
+        if ($this->connection && filled($this->connection->base_url)) {
+            // 管理台允许填 MiniMax 根地址或误填带 /v1 的对话地址，这里统一归一为根地址。
+            return rtrim((string) preg_replace('#/v1$#i', '', rtrim((string) $this->connection->base_url, '/')), '/');
+        }
+
         return rtrim((string) config('services.minimax.media_base_url', 'https://api.minimaxi.com'), '/');
     }
 
@@ -66,7 +88,7 @@ class MiniMaxMediaService
      * 本机 PHP cURL 未配置系统 CA 时（curl.cainfo 为空）HTTPS 会报 SSL error 60，
      * 这里显式使用项目内的 CA 证书包（storage/certs/cacert.pem，可从 curl.se/ca/cacert.pem 更新）。
      */
-    protected function caBundle(): ?string
+    public static function caBundle(): ?string
     {
         $candidates = array_filter([
             env('MINIMAX_CA_BUNDLE'),
@@ -109,7 +131,7 @@ class MiniMaxMediaService
 
         foreach ($urls as $url) {
             $downloadRequest = Http::timeout(120);
-            if ($ca = $this->caBundle()) {
+            if ($ca = self::caBundle()) {
                 $downloadRequest = $downloadRequest->withOptions(['verify' => $ca]);
             }
             $download = $downloadRequest->get($url);
@@ -206,7 +228,7 @@ class MiniMaxMediaService
                 ->acceptJson()
                 ->timeout($timeout)
                 ->withHeaders($extraHeaders);
-            if ($ca = $this->caBundle()) {
+            if ($ca = self::caBundle()) {
                 $request = $request->withOptions(['verify' => $ca]);
             }
             $response = $request->post($this->mediaBaseUrl().$path, $body);

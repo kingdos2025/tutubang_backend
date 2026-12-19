@@ -194,8 +194,34 @@ class XiangcaoContentSeeder extends Seeder
                 ['tenant_id' => null, 'name' => 'MiniMax 对话'],
                 [
                     'provider' => 'minimax',
+                    'model_type' => 'chat',
                     'base_url' => rtrim((string) config('services.minimax.base_url', 'https://api.minimaxi.com/v1'), '/'),
                     'default_model' => (string) config('services.minimax.model', 'MiniMax-M3.1-Flash'),
+                    'api_key_encrypted' => $miniKey,
+                    'status' => 'active',
+                    'priority' => 0,
+                ],
+            );
+            $mediaBase = rtrim((string) config('services.minimax.media_base_url', 'https://api.minimaxi.com'), '/');
+            ApiConnection::updateOrCreate(
+                ['tenant_id' => null, 'name' => 'MiniMax 生图'],
+                [
+                    'provider' => 'minimax',
+                    'model_type' => 'image',
+                    'base_url' => $mediaBase,
+                    'default_model' => 'image-01',
+                    'api_key_encrypted' => $miniKey,
+                    'status' => 'active',
+                    'priority' => 0,
+                ],
+            );
+            ApiConnection::updateOrCreate(
+                ['tenant_id' => null, 'name' => 'MiniMax 语音'],
+                [
+                    'provider' => 'minimax',
+                    'model_type' => 'tts',
+                    'base_url' => $mediaBase,
+                    'default_model' => 'speech-2.8-hd',
                     'api_key_encrypted' => $miniKey,
                     'status' => 'active',
                     'priority' => 0,
