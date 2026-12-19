@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Order;
 use App\Models\PaymentChannel;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
@@ -19,7 +20,10 @@ use RuntimeException;
  *   api_key         可选，TronGrid API Key（不配置也可用公共限速接口）
  *   network         可选，展示用网络名，默认 TRC20
  *
- * 通过 TronGrid v1 `transactions/{txid}/events` 读取交易日志，校验：
+ * 链上查证走两个数据源，任一可用即可（公共 TronGrid 有限速，429/5xx 时自动降级）：
+ *   1. TronGrid  GET {api_base}/v1/transactions/{txid}/events?event_name=Transfer
+ *   2. Tronscan  GET {tronscan_base}/api/transaction-info?hash={txid}
+ * 校验内容：
  *   1. 交易包含调用 USDT 合约的 Transfer 事件；
  *   2. 收款地址与渠道钱包地址一致；
  *   3. 转入金额 ≥ 订单应付 USDT 数量（6 位精度整数）；
@@ -31,6 +35,12 @@ class UsdtPaymentService
     public const DRIVER = 'usdt_trc20';
 
     public const DEFAULT_CONTRACT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+
+    /** 已确认交易的转账明细不可变，缓存 60s 以降低公共节点限速压力 */
+    private const TRANSFER_CACHE_TTL = 60;
+
+    /** 最新区块高度缓存 3s（TRON 出块间隔 3s） */
+    private const BLOCK_CACHE_TTL = 3;
 
     /** @return array<string, mixed> */
     public function configFor(PaymentChannel $channel): array
@@ -54,6 +64,7 @@ class UsdtPaymentService
             'confirmations' => max(1, min(100, (int) ($config['confirmations'] ?? 19))),
             'api_base' => rtrim((string) ($config['api_base'] ?? config('services.trongrid.base_url', 'https://api.trongrid.io')), '/'),
             'api_key' => trim((string) ($config['api_key'] ?? config('services.trongrid.api_key', ''))),
+            'tronscan_base' => rtrim((string) config('services.tronscan.base_url', 'https://apilist.tronscanapi.com'), '/'),
             'network' => trim((string) ($config['network'] ?? 'TRC20')) ?: 'TRC20',
         ];
     }
@@ -80,6 +91,18 @@ class UsdtPaymentService
         ];
     }
 
+    /** 规范化用户提交的 TxID：允许带 0x 前缀与大小写混排 */
+    public function normalizeTxid(string $raw): string
+    {
+        $txid = strtolower(trim($raw));
+        $txid = (string) preg_replace('/^0x/', '', $txid);
+        if (! preg_match('/^[0-9a-f]{64}$/', $txid)) {
+            throw new RuntimeException('交易哈希格式不正确（应为 64 位十六进制 TRON 交易哈希，可带 0x 前缀）');
+        }
+
+        return $txid;
+    }
+
     /**
      * 查询并校验一笔 USDT 转账。
      *
@@ -87,10 +110,7 @@ class UsdtPaymentService
      */
     public function verify(Order $order, PaymentChannel $channel, string $txid): array
     {
-        $txid = strtolower(trim($txid));
-        if (! preg_match('/^[0-9a-f]{64}$/', $txid)) {
-            throw new RuntimeException('交易哈希格式不正确（应为 64 位十六进制 TRON 交易哈希）');
-        }
+        $txid = $this->normalizeTxid($txid);
         $config = $this->configFor($channel);
         $meta = is_array($order->meta) ? $order->meta : [];
         $requiredUnits = (int) ($meta['pay_units'] ?? 0);
@@ -99,61 +119,31 @@ class UsdtPaymentService
         }
 
         $recipientHex = $this->addressToHex($config['wallet_address']);
-        $base = $config['api_base'];
-
-        $request = Http::acceptJson()->timeout(25);
-        if ($config['api_key'] !== '') {
-            $request = $request->withHeaders(['TRON-PRO-API-KEY' => $config['api_key']]);
-        }
-        try {
-            $response = $request->get($base.'/v1/transactions/'.$txid.'/events', [
-                'event_name' => 'Transfer',
-                'limit' => 200,
-            ]);
-        } catch (\Throwable $e) {
-            throw new RuntimeException('无法连接 TRON 链上查询服务，请稍后重试');
-        }
-        if (! $response->successful()) {
-            if ($response->status() === 404) {
-                throw new RuntimeException('未找到该交易，请确认交易哈希或等待交易上链');
-            }
-            throw new RuntimeException('查询 TRON 交易失败（HTTP '.$response->status().'），请稍后重试');
-        }
-        $events = $response->json('data');
-        if (! is_array($events) || $events === []) {
-            throw new RuntimeException('未找到该交易，或交易尚未上链；请确认交易哈希后重试');
-        }
+        $chain = $this->fetchTransfers($txid, $config);
 
         $paidUnits = 0;
         $blockNumber = 0;
         $blockTimestamp = null;
-        foreach ($events as $event) {
-            if (! is_array($event) || ($event['event_name'] ?? '') !== 'Transfer') {
+        foreach ($chain['transfers'] as $transfer) {
+            if (! $this->matchesRecipient($transfer, $config, $recipientHex)) {
                 continue;
             }
-            $contract = (string) ($event['contract_address'] ?? '');
-            if (strcasecmp($contract, $config['contract']) !== 0) {
+            $units = (int) ($transfer['units'] ?? 0);
+            if ($units <= 0) {
                 continue;
             }
-            $result = is_array($event['result'] ?? null) ? $event['result'] : [];
-            $to = $this->normalizeHexAddress((string) ($result['to'] ?? ''));
-            if ($to === null || $to !== $recipientHex) {
-                continue;
-            }
-            $value = $result['value'] ?? ($result['2'] ?? null);
-            if (is_string($value) && str_starts_with(strtolower($value), '0x')) {
-                $value = hexdec(substr($value, 2));
-            }
-            if (! is_numeric($value) || (int) $value <= 0) {
-                continue;
-            }
-            $paidUnits += (int) $value;
-            $blockNumber = max($blockNumber, (int) ($event['block_number'] ?? 0));
-            $blockTimestamp = $event['block_timestamp'] ?? $blockTimestamp;
+            $paidUnits += $units;
+            $blockNumber = max($blockNumber, (int) ($transfer['block_number'] ?? 0));
+            $blockTimestamp = $transfer['timestamp'] ?? $blockTimestamp;
         }
 
         if ($paidUnits <= 0) {
-            throw new RuntimeException('该交易中没有向本渠道收款地址转入 USDT 的记录，请核对交易哈希');
+            if ($chain['failed']) {
+                throw new RuntimeException('该交易执行失败（未成功转账），请确认交易状态后重试');
+            }
+            throw new RuntimeException($chain['found']
+                ? '该交易中没有向本渠道收款地址转入 USDT 的记录，请核对交易哈希'
+                : '未找到该交易，或交易尚未上链；请确认交易哈希后重试');
         }
         if ($paidUnits < $requiredUnits) {
             throw new RuntimeException(sprintf(
@@ -163,19 +153,7 @@ class UsdtPaymentService
             ));
         }
 
-        $latestBlock = 0;
-        try {
-            $blockResponse = $request->withBody('{}', 'application/json')->send('POST', $base.'/wallet/getnowblock');
-            if ($blockResponse->successful()) {
-                $latestBlock = (int) $blockResponse->json('block_header.raw_data.number', 0);
-            }
-        } catch (\Throwable $e) {
-            $latestBlock = 0;
-        }
-        if ($latestBlock <= 0) {
-            throw new RuntimeException('无法获取 TRON 最新区块高度，请稍后重试');
-        }
-        $confirmations = max(0, $latestBlock - $blockNumber + 1);
+        $confirmations = $this->resolveConfirmations($txid, $config, $blockNumber);
         $state = $confirmations >= $config['confirmations'] ? 'paid' : 'pending';
 
         return [
@@ -194,8 +172,258 @@ class UsdtPaymentService
                 'confirmations' => $confirmations,
                 'network' => $config['network'],
                 'contract' => $config['contract'],
+                'source' => $chain['source'],
             ],
         ];
+    }
+
+    /**
+     * 依次尝试 TronGrid → Tronscan，返回归一化的 USDT 合约转账明细。
+     *
+     * @return array{transfers:array<int,array<string,mixed>>,found:bool,failed:bool,source:?string}
+     */
+    protected function fetchTransfers(string $txid, array $config): array
+    {
+        $cacheKey = 'usdt:chain:'.$txid.':'.strtolower($config['wallet_address']).':'.strtolower($config['contract']);
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached) && ! empty($cached['transfers'])) {
+            return $cached;
+        }
+
+        $found = false;
+        $failed = false;
+        foreach (['trongrid', 'tronscan'] as $provider) {
+            try {
+                $result = $provider === 'trongrid'
+                    ? $this->fetchFromTronGrid($txid, $config)
+                    : $this->fetchFromTronscan($txid, $config);
+            } catch (\Throwable $e) {
+                // 单个数据源不可用（限速 / 5xx / 网络）时降级到下一个数据源
+                continue;
+            }
+            $found = $found || $result['found'];
+            $failed = $failed || $result['failed'];
+            if ($result['transfers'] !== []) {
+                Cache::put($cacheKey, $result, self::TRANSFER_CACHE_TTL);
+
+                return $result;
+            }
+        }
+
+        return ['transfers' => [], 'found' => $found, 'failed' => $failed, 'source' => null];
+    }
+
+    /** @return array{transfers:array<int,array<string,mixed>>,found:bool,failed:bool,source:string} */
+    protected function fetchFromTronGrid(string $txid, array $config): array
+    {
+        $request = Http::acceptJson()->timeout(25);
+        if ($config['api_key'] !== '') {
+            $request = $request->withHeaders(['TRON-PRO-API-KEY' => $config['api_key']]);
+        }
+        $response = $request->get($config['api_base'].'/v1/transactions/'.$txid.'/events', [
+            'event_name' => 'Transfer',
+            'limit' => 200,
+        ]);
+        if (! $response->successful()) {
+            if ($response->status() === 404) {
+                return ['transfers' => [], 'found' => false, 'failed' => false, 'source' => 'trongrid'];
+            }
+            throw new RuntimeException('TronGrid HTTP '.$response->status());
+        }
+        $events = $response->json('data');
+        if (! is_array($events) || $events === []) {
+            return ['transfers' => [], 'found' => false, 'failed' => false, 'source' => 'trongrid'];
+        }
+
+        $transfers = [];
+        foreach ($events as $event) {
+            if (! is_array($event) || ($event['event_name'] ?? '') !== 'Transfer') {
+                continue;
+            }
+            if (strcasecmp((string) ($event['contract_address'] ?? ''), $config['contract']) !== 0) {
+                continue;
+            }
+            $result = is_array($event['result'] ?? null) ? $event['result'] : [];
+            $units = $this->toUnits($result['value'] ?? ($result['2'] ?? null), 6);
+            if ($units <= 0) {
+                continue;
+            }
+            $transfers[] = [
+                'to_hex' => (string) ($result['to'] ?? ''),
+                'to_base58' => null,
+                'units' => $units,
+                'block_number' => (int) ($event['block_number'] ?? 0),
+                'timestamp' => $event['block_timestamp'] ?? null,
+            ];
+        }
+
+        return ['transfers' => $transfers, 'found' => true, 'failed' => false, 'source' => 'trongrid'];
+    }
+
+    /** @return array{transfers:array<int,array<string,mixed>>,found:bool,failed:bool,source:string} */
+    protected function fetchFromTronscan(string $txid, array $config): array
+    {
+        $response = Http::acceptJson()->timeout(25)
+            ->get($config['tronscan_base'].'/api/transaction-info', ['hash' => $txid]);
+        if (! $response->successful()) {
+            throw new RuntimeException('Tronscan HTTP '.$response->status());
+        }
+        $json = $response->json();
+        if (! is_array($json) || empty($json['hash'])) {
+            return ['transfers' => [], 'found' => false, 'failed' => false, 'source' => 'tronscan'];
+        }
+        $failed = isset($json['contractRet']) && strtoupper((string) $json['contractRet']) !== 'SUCCESS';
+
+        $transfers = [];
+        foreach ((array) ($json['trc20TransferInfo'] ?? []) as $item) {
+            if (! is_array($item) || ($item['type'] ?? 'Transfer') !== 'Transfer') {
+                continue;
+            }
+            if (strcasecmp((string) ($item['contract_address'] ?? ''), $config['contract']) !== 0) {
+                continue;
+            }
+            $units = $this->toUnits($item['amount_str'] ?? null, (int) ($item['decimals'] ?? 6));
+            if ($units <= 0) {
+                continue;
+            }
+            $transfers[] = [
+                'to_hex' => null,
+                'to_base58' => (string) ($item['to_address'] ?? ''),
+                'units' => $units,
+                'block_number' => (int) ($json['block'] ?? 0),
+                'timestamp' => $json['timestamp'] ?? null,
+            ];
+        }
+
+        return ['transfers' => $transfers, 'found' => true, 'failed' => $failed, 'source' => 'tronscan'];
+    }
+
+    protected function matchesRecipient(array $transfer, array $config, string $recipientHex): bool
+    {
+        $base58 = $transfer['to_base58'] ?? null;
+        if (is_string($base58) && $base58 !== '') {
+            if ($base58 === $config['wallet_address']) {
+                return true;
+            }
+            try {
+                return $this->addressToHex($base58) === $recipientHex;
+            } catch (\Throwable $e) {
+                return false;
+            }
+        }
+        $hex = $transfer['to_hex'] ?? null;
+        if (is_string($hex) && $hex !== '') {
+            return $this->normalizeHexAddress($hex) === $recipientHex;
+        }
+
+        return false;
+    }
+
+    /** 链上原始金额（字符串 / 十六进制）→ 6 位精度的 USDT 整数单位 */
+    protected function toUnits($value, int $decimals = 6): int
+    {
+        if ($value === null || $value === '' || is_array($value)) {
+            return 0;
+        }
+        if (is_string($value)) {
+            $raw = trim($value);
+            if ($raw === '') {
+                return 0;
+            }
+            if (str_starts_with(strtolower($raw), '0x')) {
+                $hex = ltrim(substr($raw, 2), '0');
+                if ($hex === '' || ! ctype_xdigit($hex)) {
+                    return 0;
+                }
+                if (strlen($hex) > 15) {
+                    return PHP_INT_MAX; // 真实链上数据，远超应付金额时按上限处理
+                }
+
+                return (int) hexdec($hex);
+            }
+            if (! is_numeric($raw)) {
+                return 0;
+            }
+            $value = $raw;
+        }
+        if (! is_numeric($value)) {
+            return 0;
+        }
+
+        $scale = 6 - $decimals;
+        if ($scale === 0) {
+            return (int) $value;
+        }
+        if (function_exists('bcmul') && function_exists('bcpow')) {
+            $factor = bcpow('10', (string) abs($scale), 0);
+
+            return $scale > 0
+                ? (int) bcmul((string) $value, $factor, 0)
+                : (int) bcdiv((string) $value, $factor, 0);
+        }
+
+        return $scale > 0
+            ? (int) round(((float) $value) * (10 ** $scale))
+            : (int) round(((float) $value) / (10 ** (-$scale)));
+    }
+
+    protected function resolveConfirmations(string $txid, array $config, int $blockNumber): int
+    {
+        $latest = $this->latestBlockNumber($config);
+        if ($latest > 0 && $blockNumber > 0) {
+            return max(0, $latest - $blockNumber + 1);
+        }
+        $confirmations = $this->tronscanConfirmations($txid, $config);
+        if ($confirmations !== null) {
+            return max(0, $confirmations);
+        }
+
+        throw new RuntimeException('无法获取 TRON 最新区块高度，请稍后重试');
+    }
+
+    protected function latestBlockNumber(array $config): int
+    {
+        $cacheKey = 'usdt:nowblock:'.md5($config['api_base']);
+        $cached = Cache::get($cacheKey);
+        if (is_numeric($cached) && (int) $cached > 0) {
+            return (int) $cached;
+        }
+        try {
+            $request = Http::acceptJson()->timeout(15);
+            if ($config['api_key'] !== '') {
+                $request = $request->withHeaders(['TRON-PRO-API-KEY' => $config['api_key']]);
+            }
+            $response = $request->withBody('{}', 'application/json')
+                ->send('POST', $config['api_base'].'/wallet/getnowblock');
+            if ($response->successful()) {
+                $number = (int) $response->json('block_header.raw_data.number', 0);
+                if ($number > 0) {
+                    Cache::put($cacheKey, $number, self::BLOCK_CACHE_TTL);
+
+                    return $number;
+                }
+            }
+        } catch (\Throwable $e) {
+            return 0;
+        }
+
+        return 0;
+    }
+
+    protected function tronscanConfirmations(string $txid, array $config): ?int
+    {
+        try {
+            $response = Http::acceptJson()->timeout(20)
+                ->get($config['tronscan_base'].'/api/transaction-info', ['hash' => $txid]);
+            if (! $response->successful()) {
+                return null;
+            }
+            $value = $response->json('confirmations');
+
+            return is_numeric($value) ? (int) $value : null;
+        } catch (\Throwable $e) {
+            return null;
+        }
     }
 
     /** TRON Base58Check 地址 → 20 字节地址 hex（0x + 40 hex） */

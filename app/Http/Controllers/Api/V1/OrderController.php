@@ -141,6 +141,7 @@ class OrderController extends ApiController
             'plan_id' => $plan->id,
             'amount' => $plan->price,
             'currency' => $plan->currency,
+            'status' => 'pending',
             'payment_channel_id' => $channel->id,
             'expired_at' => now()->addMinutes(30),
             'meta' => [
@@ -158,7 +159,7 @@ class OrderController extends ApiController
             ],
         ]);
 
-        return $this->success(new OrderResource($order->load('plan')), '订单已创建，请在 30 分钟内完成 USDT 转账', 201);
+        return $this->success(new OrderResource($order->fresh()->load('plan')), '订单已创建，请在 30 分钟内完成 USDT 转账', 201);
     }
 
     public function cancel(int $id): JsonResponse
@@ -179,9 +180,13 @@ class OrderController extends ApiController
     public function submitTx(int $id, Request $request, UsdtPaymentService $usdt, OrderService $orders, WalletService $wallet): JsonResponse
     {
         $data = $request->validate([
-            'txid' => ['required', 'string', 'regex:/^[0-9a-fA-F]{64}$/'],
+            'txid' => ['required', 'string', 'max:128'],
         ]);
-        $txid = strtolower($data['txid']);
+        try {
+            $txid = $usdt->normalizeTxid($data['txid']);
+        } catch (RuntimeException $e) {
+            return $this->fail($e->getMessage(), 422);
+        }
         $order = $this->scopedQuery(Order::class, true)->with('plan')->findOrFail($id);
 
         if ($order->status === 'paid') {

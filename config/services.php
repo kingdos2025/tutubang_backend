@@ -57,4 +57,9 @@ return [
         'api_key' => env('TRONGRID_API_KEY', ''),
     ],
 
+    // TronGrid 限流（429）或不可用时的备用链上数据源，无需密钥。
+    'tronscan' => [
+        'base_url' => env('TRONSCAN_BASE_URL', 'https://apilist.tronscanapi.com'),
+    ],
+
 ];
