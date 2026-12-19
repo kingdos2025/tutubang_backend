@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\V1\Admin\UserController as AdminUserController;
+use App\Http\Controllers\Api\V1\Admin\WalletTransactionController as AdminWalletTransactionController;
 use App\Http\Controllers\Api\V1\AdminAuditLogController;
 use App\Http\Controllers\Api\V1\AdminTaskController;
 use App\Http\Controllers\Api\V1\ApiConnectionController;
@@ -97,6 +98,8 @@ Route::prefix('v1')->group(function (): void {
             Route::apiResource('tags', TagController::class)->except(['index']);
             Route::apiResource('admin-tasks', AdminTaskController::class);
             Route::apiResource('users', AdminUserController::class)->only(['index', 'show', 'update', 'destroy']);
+            Route::get('wallet-transactions', [AdminWalletTransactionController::class, 'index']);
+            Route::post('wallet-transactions/{id}/reverse', [AdminWalletTransactionController::class, 'reverse']);
             Route::post('notifications', [CommunityController::class, 'notify']);
             Route::get('audit-logs', [AdminAuditLogController::class, 'index']);
         });

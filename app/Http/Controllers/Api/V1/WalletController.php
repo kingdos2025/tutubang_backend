@@ -43,16 +43,20 @@ class WalletController extends ApiController
         $data = $request->validate([
             'user_id' => 'required|integer|exists:users,id',
             'asset' => 'required|in:diamonds,coins',
-            'amount' => 'required|integer',
-            'reason' => 'nullable|string|max:64',
+            'amount' => 'required|integer|not_in:0',
+            'reason' => 'nullable|in:purchase,reward,consume,refund,membership,admin_adjust',
             'description' => 'nullable|string|max:512',
         ]);
         $user = User::findOrFail($data['user_id']);
         $amount = (int) $data['amount'];
 
-        $service = $amount >= 0
-            ? $wallet->credit($user, $data['asset'], $amount, $data['reason'] ?? 'admin_adjust', 'admin', $user->id, $data['description'] ?? null)
-            : $wallet->debit($user, $data['asset'], abs($amount), $data['reason'] ?? 'admin_adjust', 'admin', $user->id, $data['description'] ?? null);
+        try {
+            $service = $amount > 0
+                ? $wallet->credit($user, $data['asset'], $amount, $data['reason'] ?? 'admin_adjust', 'admin', $user->id, $data['description'] ?? null)
+                : $wallet->debit($user, $data['asset'], abs($amount), $data['reason'] ?? 'admin_adjust', 'admin', $user->id, $data['description'] ?? null);
+        } catch (\RuntimeException $e) {
+            return $this->fail($e->getMessage(), 422);
+        }
 
         $this->audit('wallet.adjust', 'wallet', $service->id, $data);
 
