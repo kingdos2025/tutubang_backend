@@ -19,6 +19,13 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->statefulApi();
         $middleware->validateCsrfTokens(except: ['broadcasting/auth']);
+
+        // 本项目是纯 API，没有名为 login 的命名路由。
+        // Laravel 默认会给 Authenticate 中间件注册 fn () => route('login')，
+        // 未登录且请求未带 Accept: application/json 时会抛 RouteNotFoundException（HTTP 500）。
+        // 传 null 表示「不重定向」，交由异常处理器统一返回 401 JSON。
+        $middleware->redirectGuestsTo(null);
+
         $middleware->alias([
             'active' => EnsureUserActive::class,
             'admin' => EnsureAdmin::class,
