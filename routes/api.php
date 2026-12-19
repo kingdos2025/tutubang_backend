@@ -23,9 +23,27 @@ use App\Http\Controllers\Api\V1\TagController;
 use App\Http\Controllers\Api\V1\TaskController;
 use App\Http\Controllers\Api\V1\WalletController;
 use App\Http\Controllers\Api\V1\WorldBookController;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
-Route::prefix('v1')->group(function (): void {
+/**
+ * 校验部署维护接口的密钥。
+ *
+ * DEPLOY_KEY 未配置时一律拒绝（默认关闭），
+ * 配置后要求请求头 X-Deploy-Key 与之完全一致（时间安全比较）。
+ */
+$deployKeyValid = function (Request $request): bool {
+    $expected = (string) config('deploy.key', '');
+    if ($expected === '') {
+        return false;
+    }
+
+    $provided = (string) $request->header('X-Deploy-Key', '');
+
+    return $provided !== '' && hash_equals($expected, $provided);
+};
+
+Route::prefix('v1')->group(function () use ($deployKeyValid): void {
     Route::prefix('auth')->group(function (): void {
         Route::post('register', [AuthController::class, 'register']);
         Route::post('login', [AuthController::class, 'login']);
@@ -45,7 +63,7 @@ Route::prefix('v1')->group(function (): void {
         Route::get('tags', [PublicController::class, 'tags']);
     });
 
-    Route::middleware(['auth:sanctum', 'active'])->group(function (): void {
+    Route::middleware(['auth:sanctum', 'active'])->group(function () use ($deployKeyValid): void {
         Route::get('tags', [CharacterController::class, 'tags']);
         Route::post('characters/import', [CharacterController::class, 'import']);
         Route::post('characters/{character}/publish', [CharacterController::class, 'publish']);
@@ -95,10 +113,27 @@ Route::prefix('v1')->group(function (): void {
         Route::get('preferences', [PreferenceController::class, 'show']);
         Route::put('preferences', [PreferenceController::class, 'update']);
 
-        Route::prefix('admin')->middleware('admin')->group(function (): void {
-            // 一次性部署维护接口：本地无 PHP CLI 时，用管理员 token 触发线上执行迁移。
-            // 迁移完成后应删除这两行。
-            Route::post('_deploy/migrate', function () {
+        Route::prefix('admin')->middleware('admin')->group(function () use ($deployKeyValid): void {
+            /*
+             * 部署维护接口：本地无 PHP CLI 时，可用管理员 token 触发线上执行迁移。
+             *
+             * 安全要求（缺一不可）：
+             *   1. 走 auth:sanctum + admin 中间组，仅管理员可访问
+             *   2. 额外要求请求头 X-Deploy-Key 与环境变量 DEPLOY_KEY 一致，
+             *      DEPLOY_KEY 未配置时接口直接 403（默认关闭）
+             *   3. 仅接受 POST，避免被浏览器/爬虫预取触发
+             *
+             * 用法：
+             *   curl -X POST https://<host>/api/v1/admin/_deploy/migrate \
+             *        -H "Authorization: Bearer <admin-token>" \
+             *        -H "X-Deploy-Key: <DEPLOY_KEY>" \
+             *        -H "Accept: application/json"
+             */
+            Route::post('_deploy/migrate', function (Request $request) use ($deployKeyValid) {
+                if (! $deployKeyValid($request)) {
+                    abort(403, '部署密钥未配置或不匹配');
+                }
+
                 \Artisan::call('migrate', ['--force' => true]);
 
                 return response()->json([
@@ -107,7 +142,11 @@ Route::prefix('v1')->group(function (): void {
                 ]);
             });
 
-            Route::post('_deploy/migrate-status', function () {
+            Route::post('_deploy/migrate-status', function (Request $request) use ($deployKeyValid) {
+                if (! $deployKeyValid($request)) {
+                    abort(403, '部署密钥未配置或不匹配');
+                }
+
                 \Artisan::call('migrate:status');
                 $statusOutput = \Artisan::output();
 
