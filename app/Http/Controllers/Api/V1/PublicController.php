@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Http\Resources\Api\V1\CharacterResource;
+use App\Http\Resources\Api\V1\PublicCharacterResource;
 use App\Models\Character;
 use App\Models\Tag;
 use App\Models\Tenant;
