@@ -31,6 +31,7 @@ class WorldBookController extends CrudController
         $rules = [
             'name' => 'required|string|max:191',
             'description' => 'nullable|string',
+            'cover_url' => 'nullable|string|max:512',
             'spec' => 'nullable|string|max:32',
             'spec_version' => 'nullable|string|max:32',
             'settings' => 'nullable|array',

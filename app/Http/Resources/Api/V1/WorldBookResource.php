@@ -15,6 +15,7 @@ class WorldBookResource extends JsonResource
             'creator_id' => $this->creator_id,
             'name' => $this->name,
             'description' => $this->description,
+            'cover_url' => $this->cover_url,
             'spec' => $this->spec,
             'spec_version' => $this->spec_version,
             'settings' => $this->settings,
