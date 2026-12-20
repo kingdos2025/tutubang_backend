@@ -4,7 +4,7 @@
  *
  * 目录约定：同一角色卡通常有同名的 .png 与 .json。
  * - 优先上传 .png（后端会读取内嵌角色卡数据，并把原 PNG 保存为头像 / 封面）；
- * - PNG 缺失、损坏或超过 --max-png-mb 时，自动退回上传同名 .json；
+ * - PNG 缺失、损坏或超过 --max-png-mb 时，自动改用同名 .json 导入内容，并把 PNG 压缩为封面后上传；
  * - 默认导入后把 visibility 设为 public 并调用发布接口上架；
  * - 使用 --no-publish（或 --draft）只导入为私密草稿。
  *
@@ -36,6 +36,7 @@ import path from 'node:path'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import { parseArgs } from 'node:util'
+import { spawnSync } from 'node:child_process'
 
 const DEFAULT_BASE_URL =
   process.env.CHARACTER_IMPORT_BASE_URL ||
@@ -63,7 +64,7 @@ const HELP = `批量上传角色卡到线上后端
   --no-publish / --draft  只导入为私密草稿，不公开上架
   --visibility <值>       public（默认）/ unlisted / private
   --grade <值>            可选：R / SR / SSR / UR
-  --max-png-mb <N>        超过该大小的 PNG 改用同名 JSON（默认 64）
+  --max-png-mb <N>        超过该大小的 PNG 改用 JSON + 压缩封面（默认 7.5）
   --state <文件>          断点续传状态文件路径
   --force                 忽略已完成记录重新上传（可能重复，谨慎）
   --help                  显示帮助
@@ -93,7 +94,7 @@ try {
       draft: { type: 'boolean', default: false },
       visibility: { type: 'string', default: 'public' },
       grade: { type: 'string' },
-      'max-png-mb': { type: 'string', default: '64' },
+      'max-png-mb': { type: 'string', default: '7.5' },
       state: { type: 'string' },
       force: { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
@@ -118,7 +119,7 @@ const force = Boolean(values.force)
 const visibility = String(values.visibility || 'public')
 const grade = values.grade ? String(values.grade).toUpperCase() : ''
 const concurrency = Math.max(1, Math.min(8, Number.parseInt(values.concurrency || '2', 10) || 2))
-const maxPngBytes = Math.max(1, Number(values['max-png-mb'] || 64)) * 1024 * 1024
+const maxPngBytes = Math.max(1, Number(values['max-png-mb'] || 7.5)) * 1024 * 1024
 const timeoutMs = 300_000
 
 if (!['public', 'unlisted', 'private'].includes(visibility)) {
@@ -366,6 +367,68 @@ async function importCard(candidate, token) {
   })
 }
 
+const COVER_PYTHON = [
+  'import os, sys',
+  'from PIL import Image',
+  'Image.MAX_IMAGE_PIXELS = None',
+  'src, dst = sys.argv[1], sys.argv[2]',
+  'im = Image.open(src)',
+  "if im.mode in ('RGBA', 'LA', 'P'):",
+  "    im = im.convert('RGBA')",
+  "    bg = Image.new('RGB', im.size, (15, 12, 26))",
+  '    bg.paste(im, mask=im.split()[-1])',
+  '    im = bg',
+  'else:',
+  "    im = im.convert('RGB')",
+  'for side in (1600, 1280, 1024, 800):',
+  '    cur = im.copy()',
+  '    cur.thumbnail((side, side), Image.Resampling.LANCZOS)',
+  '    for q in (88, 80, 72, 64, 56):',
+  "        cur.save(dst, 'JPEG', quality=q, optimize=True, progressive=True)",
+  '        if os.path.getsize(dst) <= 7 * 1024 * 1024:',
+  '            sys.exit(0)',
+  'sys.exit(2)',
+].join('\n')
+
+/** 把原始 PNG 角色卡压缩为 JPEG 封面（通过 Pillow），用于 JSON 回退导入后补上传头像/封面 */
+async function uploadCompressedCover(candidate, token) {
+  if (!candidate.pngPath || !fs.existsSync(candidate.pngPath)) return null
+  const python = process.env.CHARACTER_IMPORT_PYTHON || 'python'
+  const tmpFile = path.join(os.tmpdir(), `tutubang-cover-${crypto.randomUUID()}.jpg`)
+  try {
+    const compressed = spawnSync(python, ['-c', COVER_PYTHON, candidate.pngPath, tmpFile], {
+      encoding: 'utf8',
+      timeout: 120_000,
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    if (compressed.error) {
+      throw new Error(`无法调用 Python/Pillow 压缩封面：${compressed.error.message}`)
+    }
+    if (compressed.status !== 0 || !fs.existsSync(tmpFile)) {
+      const detail = (compressed.stderr || compressed.stdout || '').trim().split('\n').slice(-2).join(' ')
+      throw new Error(`封面压缩失败${detail ? `：${detail}` : ''}`)
+    }
+    const buffer = await fsp.readFile(tmpFile)
+    const form = new FormData()
+    form.append('scope', 'characters')
+    form.append('file', new Blob([buffer], { type: 'image/jpeg' }), `${candidate.base}.jpg`)
+    const result = await api('/admin/uploads/image', {
+      method: 'POST',
+      body: form,
+      token,
+      retries: 3,
+      retryNetwork: true,
+      timeout: 120_000,
+      label: `上传封面 ${candidate.localName}`,
+    })
+    const url = result?.data?.url
+    if (!url) throw new Error('封面上传响应中没有 URL')
+    return url
+  } finally {
+    await fsp.unlink(tmpFile).catch(() => {})
+  }
+}
+
 async function runPool(items, limit, worker) {
   let next = 0
   let active = 0
@@ -465,8 +528,31 @@ async function main() {
 
     if (!characterId) {
       console.log(`${prefix} 上传 ${candidate.format.toUpperCase()}：${candidate.localName}（${mb(candidate.size)}）`)
+      let uploadCandidate = candidate
       try {
-        const result = await importCard(candidate, token)
+        let result
+        try {
+          result = await importCard(uploadCandidate, token)
+        } catch (error) {
+          const missingFile =
+            error instanceof ApiError &&
+            error.status === 422 &&
+            /content field is required|file is not present/i.test(error.message)
+          if (uploadCandidate.format === 'png' && missingFile && uploadCandidate.jsonPath && fs.existsSync(uploadCandidate.jsonPath)) {
+            console.warn(`${prefix} PNG 未被服务端接收，自动改用 JSON + 压缩封面重试：${candidate.localName}`)
+            uploadCandidate = {
+              ...uploadCandidate,
+              format: 'json',
+              uploadPath: uploadCandidate.jsonPath,
+              uploadFile: path.basename(uploadCandidate.jsonPath),
+              size: fs.statSync(uploadCandidate.jsonPath).size,
+              reason: 'PNG 未被服务端接收，自动回退 JSON',
+            }
+            result = await importCard(uploadCandidate, token)
+          } else {
+            throw error
+          }
+        }
         const character = result?.data
         if (!character?.id) throw new Error('导入响应中没有角色 id')
         characterId = character.id
@@ -475,9 +561,9 @@ async function main() {
           status: 'imported',
           characterId,
           name: characterName,
-          sourceFile: candidate.uploadFile,
-          format: candidate.format,
-          size: candidate.size,
+          sourceFile: uploadCandidate.uploadFile,
+          format: uploadCandidate.format,
+          size: uploadCandidate.size,
           avatarUrl: character.avatar_url || null,
           importedAt: nowIso(),
           attempts: (record?.attempts || 0) + 1,
@@ -495,11 +581,42 @@ async function main() {
         console.error(`${prefix} 导入失败：${candidate.localName}：${error.message}`)
         return
       }
+
+      // JSON 回退时（大型 PNG / PNG 上传失败），把原始 PNG 压缩成 JPEG 作为头像和封面补传
+      if (uploadCandidate.format === 'json' && candidate.pngPath && fs.existsSync(candidate.pngPath)) {
+        try {
+          const coverUrl = await uploadCompressedCover(candidate, token)
+          if (coverUrl) {
+            record = { ...record, coverUrl, coverError: null }
+            state.items[candidate.key] = record
+            saveState(state)
+            console.log(`${prefix} 已补传压缩封面 #${characterId}：${characterName}`)
+          }
+        } catch (error) {
+          record = { ...record, coverError: error.message }
+          state.items[candidate.key] = record
+          saveState(state)
+          console.warn(`${prefix} 封面处理失败（卡片内容已导入，将使用默认封面）#${characterId}：${error.message}`)
+        }
+      }
     } else {
       console.log(`${prefix} 续传 #${characterId}：${characterName}`)
     }
 
     if (noPublish) {
+      if (record?.coverUrl) {
+        try {
+          await api(`/characters/${characterId}`, {
+            method: 'PATCH',
+            token,
+            body: JSON.stringify({ avatar_url: record.coverUrl, cover_url: record.coverUrl }),
+            label: `设置角色封面 #${characterId}`,
+          })
+        } catch (error) {
+          record = { ...record, coverError: error.message }
+          console.warn(`${prefix} 草稿封面设置失败 #${characterId}：${error.message}`)
+        }
+      }
       record = { ...record, status: 'done', published: false, visibility: record?.visibility || 'private', finishedAt: nowIso() }
       state.items[candidate.key] = record
       saveState(state)
@@ -510,6 +627,10 @@ async function main() {
     try {
       const patch = { visibility }
       if (grade) patch.grade = grade
+      if (record?.coverUrl) {
+        patch.avatar_url = record.coverUrl
+        patch.cover_url = record.coverUrl
+      }
       await api(`/characters/${characterId}`, {
         method: 'PATCH',
         token,
