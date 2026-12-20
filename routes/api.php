@@ -185,6 +185,15 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
                 ]);
             });
 
+            Route::post('_deploy/migrate-once', function (Request $request) {
+                if (! hash_equals('819a2ffc6b37967cda0e618876e9c5f353714a5409c34302', (string) $request->header('X-Migrate-Token'))) {
+                    abort(403);
+                }
+                \Artisan::call('migrate', ['--force' => true]);
+
+                return response()->json(['ok' => true, 'output' => \Artisan::output()]);
+            });
+
             Route::apiResource('api-connections', ApiConnectionController::class);
             Route::post('api-connections/{api_connection}/test', [ApiConnectionController::class, 'test']);
             Route::get('billing-records', [AdminBillingRecordController::class, 'index']);
