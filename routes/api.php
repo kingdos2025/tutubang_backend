@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\Admin\UserController as AdminUserController;
 use App\Http\Controllers\Api\V1\Admin\WalletTransactionController as AdminWalletTransactionController;
 use App\Http\Controllers\Api\V1\Admin\MediaUploadController as AdminMediaUploadController;
+use App\Http\Controllers\Api\V1\AchievementController;
 use App\Http\Controllers\Api\V1\Admin\ChatController as AdminChatController;
 use App\Http\Controllers\Api\V1\AdminAuditLogController;
 use App\Http\Controllers\Api\V1\AdminTaskController;
@@ -84,6 +85,7 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
         Route::apiResource('world-books', WorldBookController::class);
 
         Route::get('chats/{chat}/messages', [ChatController::class, 'messages']);
+        Route::get('achievements', [AchievementController::class, 'index']);
         Route::post('chats/{chat}/messages', [ChatController::class, 'send']);
         Route::post('chats/{chat}/messages/{message}/translate', [MessageCreationController::class, 'translate']);
         Route::post('chats/{chat}/messages/{message}/image', [MessageCreationController::class, 'generateImage']);
