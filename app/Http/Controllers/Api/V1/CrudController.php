@@ -118,7 +118,7 @@ abstract class CrudController extends ApiController
     public function index(): JsonResponse
     {
         $this->authorizeRead();
-        $perPage = min(max(request()->integer('per_page', 20), 1), 100);
+        $perPage = min(max(request()->integer('per_page', 50), 1), 100);
 
         return $this->success($this->resource::collection($this->query()->paginate($perPage)));
     }

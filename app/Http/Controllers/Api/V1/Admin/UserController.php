@@ -27,7 +27,7 @@ class UserController extends ApiController
             $query->where(fn ($q) => $q->where('name', 'like', $keyword)->orWhere('email', 'like', $keyword));
         }
 
-        $perPage = min(max(request()->integer('per_page', 20), 1), 100);
+        $perPage = min(max(request()->integer('per_page', 50), 1), 100);
 
         return $this->success(UserResource::collection($query->orderByDesc('id')->paginate($perPage)));
     }

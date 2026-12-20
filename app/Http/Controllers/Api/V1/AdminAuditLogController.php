@@ -41,8 +41,9 @@ class AdminAuditLogController extends ApiController
         }
 
         $perPage = min(max(request()->integer('per_page', 50), 1), 100);
+        $paginator = $query->orderByDesc('id')->paginate($perPage);
 
-        $logs = $query->orderByDesc('id')->limit($perPage)->get()->map(function (AdminAuditLog $log): array {
+        $logs = collect($paginator->items())->map(function (AdminAuditLog $log): array {
             return [
                 'id' => $log->id,
                 'tenant_id' => $log->tenant_id,
@@ -62,6 +63,6 @@ class AdminAuditLogController extends ApiController
             ];
         });
 
-        return $this->success($logs);
+        return $this->success($logs, 'ok', 200, $this->paginationMeta($paginator));
     }
 }

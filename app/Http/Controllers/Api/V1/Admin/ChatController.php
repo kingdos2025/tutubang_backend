@@ -89,7 +89,7 @@ class ChatController extends ApiController
             }
         }
 
-        $perPage = min(max($request->integer('per_page', 20), 1), self::MAX_PER_PAGE);
+        $perPage = min(max($request->integer('per_page', 50), 1), self::MAX_PER_PAGE);
         $paginator = $query
             ->orderByDesc('last_message_at')
             ->orderByDesc('updated_at')

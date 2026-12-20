@@ -5,19 +5,48 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\AdminAuditLog;
 use App\Models\User;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Resources\Json\ResourceCollection;
 use Illuminate\Support\Facades\Schema;
 
 abstract class ApiController extends Controller
 {
-    protected function success(mixed $data = null, string $message = 'ok', int $status = 200): JsonResponse
+    protected function success(mixed $data = null, string $message = 'ok', int $status = 200, ?array $meta = null): JsonResponse
     {
-        return response()->json([
+        // 分页资源统一在外层带 meta（保留 data 为数组，兼容现有前端 itemsOf）
+        if ($data instanceof ResourceCollection && $data->resource instanceof LengthAwarePaginator) {
+            $paginator = $data->resource;
+            $data = $data->resolve(request());
+            $meta = $meta ?? $this->paginationMeta($paginator);
+        }
+
+        $payload = [
             'success' => true,
             'message' => $message,
             'data' => $data,
-        ], $status);
+        ];
+        if ($meta !== null) {
+            $payload['meta'] = $meta;
+        }
+
+        return response()->json($payload, $status);
+    }
+
+    /**
+     * @return array{current_page:int,last_page:int,per_page:int,total:int,from:?int,to:?int}
+     */
+    protected function paginationMeta(LengthAwarePaginator $paginator): array
+    {
+        return [
+            'current_page' => $paginator->currentPage(),
+            'last_page' => $paginator->lastPage(),
+            'per_page' => $paginator->perPage(),
+            'total' => $paginator->total(),
+            'from' => $paginator->firstItem(),
+            'to' => $paginator->lastItem(),
+        ];
     }
 
     protected function fail(string $message = '请求失败', int $status = 400, array $errors = []): JsonResponse

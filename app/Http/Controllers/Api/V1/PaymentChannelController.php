@@ -17,6 +17,8 @@ class PaymentChannelController extends AdminCrudController
 
     protected array $filters = ['driver', 'enabled', 'sandbox'];
 
+    protected array $searchable = ['name', 'code'];
+
     public function __construct()
     {
         $rules = [

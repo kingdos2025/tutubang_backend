@@ -194,6 +194,7 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
             Route::post('plugins/{plugin}/toggle', [PluginController::class, 'toggle']);
             Route::put('plugins/{plugin}/settings', [PluginController::class, 'settings']);
             Route::apiResource('payment-channels', PaymentChannelController::class);
+            Route::get('tags', [TagController::class, 'index']);
             Route::apiResource('tags', TagController::class)->except(['index']);
             Route::apiResource('admin-tasks', AdminTaskController::class);
             Route::apiResource('users', AdminUserController::class)->only(['index', 'show', 'update', 'destroy']);

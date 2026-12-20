@@ -118,11 +118,24 @@ class WorldBookController extends CrudController
         ], '世界书导入成功，共 '.$count.' 条条目', 201);
     }
 
-    public function entries(int $id): JsonResponse
+    public function entries(int $id, Request $request): JsonResponse
     {
         $book = $this->query()->findOrFail($id);
 
-        return $this->success(GenericResource::collection($book->entries()->orderBy('sort_order')->get()));
+        $query = $book->entries()->orderBy('sort_order')->orderBy('id');
+        if ($request->filled('search')) {
+            $keyword = '%'.trim((string) $request->input('search')).'%';
+            $query->where(function ($builder) use ($keyword): void {
+                $builder->where('comment', 'like', $keyword)
+                    ->orWhere('content', 'like', $keyword)
+                    ->orWhere('keys', 'like', $keyword)
+                    ->orWhere('keysecondary', 'like', $keyword);
+            });
+        }
+
+        $perPage = min(max($request->integer('per_page', 50), 1), 100);
+
+        return $this->success(GenericResource::collection($query->paginate($perPage)));
     }
 
     public function storeEntry(int $id, Request $request): JsonResponse
