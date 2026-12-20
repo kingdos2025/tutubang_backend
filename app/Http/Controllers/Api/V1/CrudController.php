@@ -25,6 +25,15 @@ abstract class CrudController extends ApiController
 
     protected array $searchable = [];
 
+    /** 关联表字段参与关键字搜索（如 tags.name） */
+    protected array $searchableRelations = [];
+
+    /** JSON / 文本列额外参与 LIKE 搜索（如 tags_raw） */
+    protected array $searchableJson = [];
+
+    /** 追加允许排序的字段白名单 */
+    protected array $sortable = [];
+
     protected string $orderBy = 'id';
 
     protected bool $userOwned = false;
@@ -76,19 +85,30 @@ abstract class CrudController extends ApiController
                 }
             }
 
-            if (request()->filled('search') && $this->searchable) {
+            if (request()->filled('search') && ($this->searchable || $this->searchableRelations || $this->searchableJson)) {
                 $keyword = '%'.request()->string('search')->toString().'%';
                 $query->where(function (Builder $q) use ($keyword): void {
                     foreach ($this->searchable as $field) {
                         $q->orWhere($field, 'like', $keyword);
+                    }
+                    foreach ($this->searchableJson as $field) {
+                        $q->orWhere($field, 'like', $keyword);
+                    }
+                    foreach ($this->searchableRelations as $relation) {
+                        $q->orWhereHas($relation, fn (Builder $related) => $related->where('name', 'like', $keyword));
                     }
                 });
             }
 
             $sort = request()->string('sort', $this->orderBy)->toString();
             $direction = request()->string('direction', 'desc')->toString() === 'asc' ? 'asc' : 'desc';
-            if (in_array($sort, array_merge([$this->orderBy], $this->filters, $this->searchable), true)) {
+            $sortable = array_merge([$this->orderBy], $this->filters, $this->searchable, $this->sortable);
+            if (in_array($sort, $sortable, true)) {
                 $query->orderBy($sort, $direction);
+                // 同值排序时用 id 作稳定的次序，保证分页加载不重复 / 不漏项
+                if ($sort !== $this->orderBy) {
+                    $query->orderBy((new $this->model)->getTable().'.id', $direction);
+                }
             }
         }
 

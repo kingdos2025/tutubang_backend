@@ -25,9 +25,24 @@ class CharacterController extends CrudController
 
     protected array $with = ['tags', 'creator'];
 
-    protected array $filters = ['status', 'visibility', 'creator_id'];
+    protected array $filters = ['status', 'visibility', 'creator_id', 'lead', 'source'];
 
     protected array $searchable = ['name', 'play_guide'];
+
+    protected array $searchableRelations = ['tags'];
+
+    protected array $searchableJson = ['tags_raw'];
+
+    protected array $sortable = [
+        'likes_count',
+        'chats_count',
+        'views_count',
+        'favorites_count',
+        'rating',
+        'published_at',
+        'created_at',
+        'grade',
+    ];
 
     protected ?string $creatorColumn = 'creator_id';
 
@@ -96,6 +111,20 @@ class CharacterController extends CrudController
                             ->whereIn('visibility', ['public', 'unlisted']);
                     });
             });
+        }
+
+        if (request()->route()?->getActionMethod() === 'index') {
+            $sort = request()->string('sort', $this->orderBy)->toString();
+            $direction = request()->string('direction', 'desc')->toString() === 'asc' ? 'asc' : 'desc';
+            if ($sort === 'hot') {
+                // 与前端 mapCharacter.hot 一致：likes + chats + favorites
+                $query->orderByRaw('(COALESCE(likes_count, 0) + COALESCE(chats_count, 0) + COALESCE(favorites_count, 0)) '.$direction);
+                $query->orderBy('id', $direction);
+            } elseif ($sort === 'latest') {
+                // 与前端 mapCharacter.createdAt 一致：优先 published_at，其次 created_at
+                $query->orderByRaw('COALESCE(published_at, created_at) '.$direction);
+                $query->orderBy('id', $direction);
+            }
         }
 
         return $query;

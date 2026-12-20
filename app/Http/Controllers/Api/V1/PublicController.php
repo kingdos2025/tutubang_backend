@@ -62,14 +62,35 @@ class PublicController extends ApiController
             $keyword = '%'.$request->string('search')->toString().'%';
             $query->where(function ($q) use ($keyword): void {
                 $q->where('name', 'like', $keyword)
-                    ->orWhere('play_guide', 'like', $keyword);
+                    ->orWhere('play_guide', 'like', $keyword)
+                    ->orWhere('tags_raw', 'like', $keyword)
+                    ->orWhereHas('tags', fn ($related) => $related->where('name', 'like', $keyword));
             });
+        }
+
+        if ($request->filled('lead')) {
+            $query->where('lead', $request->string('lead')->toString());
+        }
+
+        if ($request->filled('source')) {
+            $query->where('source', $request->string('source')->toString());
         }
 
         $sort = $request->string('sort', 'id')->toString();
         $direction = $request->string('direction', 'desc')->toString() === 'asc' ? 'asc' : 'desc';
-        if (in_array($sort, ['id', 'likes_count', 'chats_count', 'views_count', 'favorites_count', 'rating', 'published_at', 'created_at'], true)) {
+        if ($sort === 'hot') {
+            $query->orderByRaw('(COALESCE(likes_count, 0) + COALESCE(chats_count, 0) + COALESCE(favorites_count, 0)) '.$direction);
+            $query->orderBy('id', $direction);
+        } elseif ($sort === 'latest') {
+            $query->orderByRaw('COALESCE(published_at, created_at) '.$direction);
+            $query->orderBy('id', $direction);
+        } elseif (in_array($sort, ['id', 'likes_count', 'chats_count', 'views_count', 'favorites_count', 'rating', 'published_at', 'created_at'], true)) {
             $query->orderBy($sort, $direction);
+            if ($sort !== 'id') {
+                $query->orderBy('id', $direction);
+            }
+        } else {
+            $query->orderBy('id', $direction);
         }
 
         $perPage = min(max($request->integer('per_page', 24), 1), 60);

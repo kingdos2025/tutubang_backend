@@ -25,6 +25,7 @@ class PublicCharacterResource extends JsonResource
             'play_guide' => $this->play_guide,
             'avatar_url' => $this->avatar_url,
             'cover_url' => $this->cover_url,
+            'source' => $this->source,
             'nsfw' => (bool) $this->nsfw,
             'lead' => $this->lead ?: 'female',
             'language' => $this->language,

@@ -28,6 +28,7 @@ class CharacterResource extends JsonResource
             'spec_version' => $this->spec_version,
             'visibility' => $this->visibility,
             'status' => $this->status,
+            'source' => $this->source,
             'nsfw' => (bool) $this->nsfw,
             'lead' => $this->lead ?: 'female',
             'creator_name' => $this->whenLoaded('creator', fn () => $this->creator?->name),
