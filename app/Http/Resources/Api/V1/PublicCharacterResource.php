@@ -34,6 +34,7 @@ class PublicCharacterResource extends JsonResource
             'chats_count' => $this->chats_count,
             'views_count' => $this->views_count,
             'favorites_count' => $this->favorites_count,
+            'grade' => $this->grade,
             'rating' => $this->rating,
             'published_at' => optional($this->published_at)->toISOString(),
             'tags' => $this->whenLoaded('tags', fn () => $this->tags->map(fn ($tag) => [

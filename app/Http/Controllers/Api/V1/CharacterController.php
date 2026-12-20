@@ -57,6 +57,7 @@ class CharacterController extends CrudController
             'nsfw' => 'nullable|boolean',
             'lead' => 'nullable|in:female,male,other',
             'rating' => 'nullable|numeric|min:0|max:5',
+            'grade' => 'nullable|in:R,SR,SSR,UR',
             'language' => 'nullable|string|max:32',
             'default_preset_id' => 'nullable|integer',
             'default_world_book_id' => 'nullable|integer',
@@ -117,7 +118,7 @@ class CharacterController extends CrudController
                 unset($data['status'], $data['published_at'], $data['source']);
             }
             // 卡片评级由管理员在后台维护，普通创作者不能自行填写或修改。
-            unset($data['rating']);
+            unset($data['rating'], $data['grade']);
         }
 
         if (array_key_exists('default_preset_id', $data) && $data['default_preset_id'] !== null) {
