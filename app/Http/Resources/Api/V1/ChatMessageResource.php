@@ -23,6 +23,10 @@ class ChatMessageResource extends JsonResource
             'latency_ms' => $this->latency_ms,
             'status' => $this->status,
             'meta' => $this->meta,
+            'creations' => $this->whenLoaded(
+                'creations',
+                fn () => MessageCreationResource::collection($this->creations)->resolve($request),
+            ),
             'created_at' => optional($this->created_at)->toISOString(),
         ];
     }

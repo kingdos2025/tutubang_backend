@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\V1\ChatController;
 use App\Http\Controllers\Api\V1\CommunityController;
 use App\Http\Controllers\Api\V1\GenerationController;
 use App\Http\Controllers\Api\V1\MembershipPlanController;
+use App\Http\Controllers\Api\V1\MessageCreationController;
 use App\Http\Controllers\Api\V1\ModelPresetController;
 use App\Http\Controllers\Api\V1\OrderController;
 use App\Http\Controllers\Api\V1\PaymentChannelController;
@@ -84,6 +85,9 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
 
         Route::get('chats/{chat}/messages', [ChatController::class, 'messages']);
         Route::post('chats/{chat}/messages', [ChatController::class, 'send']);
+        Route::post('chats/{chat}/messages/{message}/translate', [MessageCreationController::class, 'translate']);
+        Route::post('chats/{chat}/messages/{message}/image', [MessageCreationController::class, 'generateImage']);
+        Route::post('chats/{chat}/messages/{message}/voice', [MessageCreationController::class, 'generateVoice']);
         Route::post('chats/{chat}/regenerate', [ChatController::class, 'regenerate']);
         Route::delete('chats/{chat}/messages/last', [ChatController::class, 'withdrawLast']);
         Route::post('chats/{chat}/stop', [ChatController::class, 'stop']);

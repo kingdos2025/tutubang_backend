@@ -25,4 +25,10 @@ class ChatMessage extends Model
     {
         return $this->belongsTo(User::class);
     }
+
+    /** 这条回复专属的 AI 创作产物（翻译 / 生图 / 语音），按生成顺序排列 */
+    public function creations()
+    {
+        return $this->hasMany(MessageCreation::class, 'chat_message_id')->orderBy('id');
+    }
 }

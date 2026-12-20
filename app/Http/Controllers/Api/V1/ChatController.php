@@ -454,7 +454,7 @@ class ChatController extends ApiController
     {
         $session = $this->query()->findOrFail($id);
         $limit = min(max(request()->integer('per_page', 50), 1), 200);
-        $query = $session->messages()->orderByDesc('id');
+        $query = $session->messages()->with('creations')->orderByDesc('id');
         if (request()->filled('before_id')) {
             $query->where('id', '<', request()->integer('before_id'));
         }
