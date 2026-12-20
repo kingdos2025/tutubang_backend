@@ -8,6 +8,7 @@ use App\Models\ApiConnection;
 use App\Services\MiniMaxMediaService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\ValidationException;
 
 class ApiConnectionController extends CrudController
 {
@@ -35,6 +36,13 @@ class ApiConnectionController extends CrudController
             'options' => 'nullable|array',
             'status' => 'nullable|in:active,disabled,error',
             'priority' => 'nullable|integer',
+            'input_price' => 'nullable|numeric|min:0|max:1000000',
+            'output_price' => 'nullable|numeric|min:0|max:1000000',
+            'cache_read_price' => 'nullable|numeric|min:0|max:1000000',
+            'cache_write_price' => 'nullable|numeric|min:0|max:1000000',
+            'unit_price' => 'nullable|numeric|min:0|max:1000000',
+            'unit_seconds' => 'nullable|integer|min:1|max:3600',
+            'billing_enabled' => 'nullable|boolean',
         ];
         $this->storeRules = $rules;
         $this->updateRules = collect($rules)->map(fn (string $r): string => 'sometimes|'.$r)->all();
@@ -67,6 +75,53 @@ class ApiConnectionController extends CrudController
         }
         if ($this->user()) {
             $data['created_by'] = $this->user()->id;
+        }
+
+        // 计费字段挂在模型连接上：启用计费且连接处于启用状态时，必须填好该类型的收费价
+        $id = $action === 'update' ? (int) request()->route('api_connection') : null;
+        $existing = $id ? $this->query()->find($id) : null;
+        $type = (string) ($data['model_type'] ?? $existing?->model_type ?? ApiConnection::TYPE_CHAT);
+        $status = (string) ($data['status'] ?? $existing?->status ?? 'active');
+        $billingEnabled = array_key_exists('billing_enabled', $data)
+            ? (bool) $data['billing_enabled']
+            : (bool) ($existing?->billing_enabled ?? true);
+        $pick = fn (string $key) => array_key_exists($key, $data) ? $data[$key] : $existing?->{$key};
+
+        if ($billingEnabled && $status === 'active') {
+            if ($type === ApiConnection::TYPE_CHAT) {
+                $input = $pick('input_price');
+                $output = $pick('output_price');
+                if (! is_numeric($input) || (float) $input <= 0) {
+                    throw ValidationException::withMessages([
+                        'input_price' => ['启用计费的对话模型必须填写大于 0 的输入收费价（USD / 百万 tokens）'],
+                    ]);
+                }
+                if (! is_numeric($output) || (float) $output <= 0) {
+                    throw ValidationException::withMessages([
+                        'output_price' => ['启用计费的对话模型必须填写大于 0 的输出收费价（USD / 百万 tokens）'],
+                    ]);
+                }
+            } elseif ($type === ApiConnection::TYPE_IMAGE) {
+                $unitPrice = $pick('unit_price');
+                if (! is_numeric($unitPrice) || (float) $unitPrice <= 0) {
+                    throw ValidationException::withMessages([
+                        'unit_price' => ['启用计费的生图模型必须填写大于 0 的每张收费价（USD / 张）'],
+                    ]);
+                }
+            } else {
+                $unitPrice = $pick('unit_price');
+                $unitSeconds = $pick('unit_seconds');
+                if (! is_numeric($unitPrice) || (float) $unitPrice <= 0) {
+                    throw ValidationException::withMessages([
+                        'unit_price' => ['启用计费的 TTS 模型必须填写大于 0 的该时长收费价（USD）'],
+                    ]);
+                }
+                if (! is_numeric($unitSeconds) || (int) $unitSeconds < 1) {
+                    throw ValidationException::withMessages([
+                        'unit_seconds' => ['请填写大于等于 1 的计费时长（秒）'],
+                    ]);
+                }
+            }
         }
 
         return $data;
@@ -104,7 +159,15 @@ class ApiConnectionController extends CrudController
 
         try {
             $isMedia = in_array($connection->model_type, [ApiConnection::TYPE_IMAGE, ApiConnection::TYPE_TTS], true);
-            $request = Http::withToken((string) $connection->api_key_encrypted)->timeout(15);
+            $token = trim((string) $connection->api_key_encrypted);
+            if ($isMedia && $token === '') {
+                // 生图 / TTS 模型连接可留空密钥，沿用服务端 .env 的 MINIMAX_API_KEY
+                $token = trim((string) config('services.minimax.api_key', ''));
+            }
+            if ($token === '') {
+                return $this->fail('未配置 API Key（连接与服务端 MINIMAX_API_KEY 均为空）', 422);
+            }
+            $request = Http::withToken($token)->timeout(15);
 
             if ($isMedia) {
                 if ($ca = MiniMaxMediaService::caBundle()) {

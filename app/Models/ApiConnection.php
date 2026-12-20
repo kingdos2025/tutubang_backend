@@ -53,6 +53,8 @@ class ApiConnection extends Model
 
     protected $attributes = [
         'model_type' => self::TYPE_CHAT,
+        'unit_seconds' => 1,
+        'billing_enabled' => true,
     ];
 
     protected $casts = [
@@ -62,6 +64,13 @@ class ApiConnection extends Model
         'api_key_encrypted' => 'encrypted',
         'proxy_password_encrypted' => 'encrypted',
         'last_tested_at' => 'datetime',
+        'input_price' => 'float',
+        'output_price' => 'float',
+        'cache_read_price' => 'float',
+        'cache_write_price' => 'float',
+        'unit_price' => 'float',
+        'unit_seconds' => 'integer',
+        'billing_enabled' => 'boolean',
     ];
 
     protected static function booted(): void
@@ -101,6 +110,15 @@ class ApiConnection extends Model
             if (blank($connection->default_model)) {
                 $connection->default_model = self::OPENCODE_DEFAULT_MODEL;
             }
+        });
+
+        // 模型价格直接挂在模型连接（对话 / 生图 / TTS）上；保存后同步到结算价格表
+        static::saved(function (ApiConnection $connection): void {
+            AiModelPrice::syncFromConnection($connection);
+        });
+
+        static::deleted(function (ApiConnection $connection): void {
+            AiModelPrice::deactivateForConnection((int) $connection->id);
         });
     }
 

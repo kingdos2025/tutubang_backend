@@ -445,7 +445,7 @@ class MessageCreationService
                 User::findOrFail($session->user_id),
                 $model,
                 'tts',
-                mb_strlen($text),
+                $this->billing->estimateSpeechSeconds($text, $speed),
                 'message_creation:'.$creation->id.':voice',
                 'voice',
                 [
@@ -473,7 +473,10 @@ class MessageCreationService
             File::ensureDirectoryExists($media->voicesDir());
             $file = Str::uuid()->toString().'.'.$format;
             file_put_contents($media->voicesDir().DIRECTORY_SEPARATOR.$file, $bytes);
-            $billed = $this->billing->settleMedia($billingRecord->id, mb_strlen($text));
+            $billed = $this->billing->settleMedia(
+                $billingRecord->id,
+                $this->billing->speechSeconds($result['duration_ms'] ?? null, $text, $speed),
+            );
 
             $creation->update([
                 'status' => 'completed',

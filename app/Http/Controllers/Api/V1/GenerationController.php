@@ -279,7 +279,7 @@ class GenerationController extends ApiController
                 $this->user(),
                 (string) $record->model,
                 'tts',
-                mb_strlen((string) $record->text),
+                $this->billing->estimateSpeechSeconds((string) $record->text, (float) $record->speed),
                 'voice_generation:'.$record->id,
                 'voice',
                 [
@@ -308,7 +308,10 @@ class GenerationController extends ApiController
                 'duration_ms' => $result['duration_ms'],
                 'latency_ms' => $result['latency_ms'],
             ]);
-            $this->billing->settleMedia($billingRecord->id, mb_strlen((string) $record->text));
+            $this->billing->settleMedia(
+                $billingRecord->id,
+                $this->billing->speechSeconds($result['duration_ms'] ?? null, (string) $record->text, (float) $record->speed),
+            );
 
             return $this->success($this->voicePayload($record->fresh()), '语音已生成', 201);
         } catch (Throwable $e) {

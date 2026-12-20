@@ -35,7 +35,8 @@ class BillingService
 
         if (! $price) {
             $label = ['chat' => '对话', 'image' => '生图', 'tts' => '语音'][$modelType] ?? $modelType;
-            throw new BillingException("模型「{$model}」尚未配置启用的{$label}计费价格，请联系管理员在后台「模型计费」中填写后再试。", 503);
+            $menu = ['chat' => '对话模型管理', 'image' => '生图模型管理', 'tts' => 'TTS模型管理'][$modelType] ?? '模型管理';
+            throw new BillingException("模型「{$model}」尚未配置启用的{$label}计费价格，请联系管理员在后台「{$menu}」中填写后再试。", 503);
         }
 
         return $price;
@@ -73,7 +74,7 @@ class BillingService
 
         if ($price->model_type === 'chat') {
             if ($price->input_price === null || $price->output_price === null || (float) $price->input_price <= 0 || (float) $price->output_price <= 0) {
-                throw new BillingException("模型「{$price->model}」未配置有效的输入/输出收费价，请联系管理员在后台「模型计费」中补全。", 503);
+                throw new BillingException("模型「{$price->model}」未配置有效的输入/输出 token 收费价，请联系管理员在后台「对话模型管理」中补全。", 503);
             }
             $input = (float) $price->input_price;
             $snapshot += [
@@ -84,12 +85,15 @@ class BillingService
             ];
         } else {
             if ($price->unit_price === null || (float) $price->unit_price <= 0) {
-                $unit = $price->model_type === 'image' ? '每张图片' : '每千字符';
-                throw new BillingException("模型「{$price->model}」未配置有效的{$unit}收费价，请联系管理员在后台「模型计费」中补全。", 503);
+                $unit = $price->model_type === 'image' ? '每张图片' : '每 N 秒语音';
+                $menu = $price->model_type === 'image' ? '生图模型管理' : 'TTS模型管理';
+                throw new BillingException("模型「{$price->model}」未配置有效的{$unit}收费价，请联系管理员在后台「{$menu}」中补全。", 503);
             }
+            $unitSeconds = $price->model_type === 'tts' ? max(1, (int) ($price->unit_seconds ?: 1)) : 1;
             $snapshot += [
                 'unit_price_usd' => (float) $price->unit_price,
-                'unit_label' => $price->model_type === 'image' ? 'image' : 'kchar',
+                'unit_seconds' => $unitSeconds,
+                'unit_label' => $price->model_type === 'image' ? 'image' : 'second',
             ];
         }
 
@@ -144,7 +148,18 @@ class BillingService
     protected function mediaQuoteFromSnapshot(array $snapshot, string $modelType, float $quantity): array
     {
         $unitPrice = (float) ($snapshot['unit_price_usd'] ?? 0);
-        $billableUnits = $modelType === 'image' ? max(0.0, $quantity) : max(0.0, $quantity) / 1000;
+        if ($modelType === 'image') {
+            $billableUnits = max(0.0, $quantity);
+            $unitCount = $billableUnits;
+            $unitLabel = 'image';
+            $unitSeconds = 1;
+        } else {
+            // TTS 按秒计费：$quantity 为音频秒数，$unitPrice 为每 unit_seconds 秒的收费价
+            $unitSeconds = max(1, (int) ($snapshot['unit_seconds'] ?? 1));
+            $unitCount = max(0.0, $quantity);
+            $billableUnits = $unitCount / $unitSeconds;
+            $unitLabel = 'second';
+        }
         $rawUsd = $billableUnits * $unitPrice;
         $rawPoints = $rawUsd * $this->pointsPerUsd();
 
@@ -152,9 +167,36 @@ class BillingService
             'raw_usd' => round($rawUsd, 10),
             'raw_points' => round($rawPoints, 6),
             'rounded_points' => $this->roundPoints($rawPoints),
-            'unit_count' => round($billableUnits, 6),
-            'unit_label' => $snapshot['unit_label'] ?? ($modelType === 'image' ? 'image' : 'kchar'),
+            'unit_count' => round($unitCount, 6),
+            'unit_label' => $snapshot['unit_label'] ?? $unitLabel,
+            'unit_seconds' => $unitSeconds,
         ];
+    }
+
+    /**
+     * TTS 预授权估算：按 1x 语速约 4 个汉字/秒保守估算（实际以 audio_length 毫秒结算）。
+     */
+    public function estimateSpeechSeconds(string $text, float $speed = 1.0): float
+    {
+        $chars = mb_strlen(trim($text));
+        if ($chars <= 0) {
+            return 1.0;
+        }
+        $speed = max(0.5, min(2.0, $speed > 0 ? $speed : 1.0));
+
+        return round(max(1.0, $chars / (4.0 * $speed)), 3);
+    }
+
+    /**
+     * 结算用 TTS 时长（秒）：优先取 MiniMax 返回的 duration_ms（audio_length 毫秒），缺失才回退估算。
+     */
+    public function speechSeconds(int|float|string|null $durationMs, string $text, float $speed = 1.0): float
+    {
+        if ($durationMs !== null && is_numeric($durationMs) && (float) $durationMs > 0) {
+            return round((float) $durationMs / 1000, 3);
+        }
+
+        return $this->estimateSpeechSeconds($text, $speed);
     }
 
     /** 保守估算消息 token 数：按 UTF-8 字节数 / 2 + 每条消息开销，通常高于真实 BPE token 数。 */

@@ -57,7 +57,10 @@ class MiniMaxMediaService
     public function apiKey(): string
     {
         if ($this->connection) {
-            return trim((string) $this->connection->api_key_encrypted);
+            $key = trim((string) $this->connection->api_key_encrypted);
+            if ($key !== '') {
+                return $key;
+            }
         }
 
         return trim((string) config('services.minimax.api_key', ''));

@@ -3,7 +3,6 @@
 use App\Http\Controllers\Api\V1\Admin\UserController as AdminUserController;
 use App\Http\Controllers\Api\V1\Admin\WalletTransactionController as AdminWalletTransactionController;
 use App\Http\Controllers\Api\V1\Admin\MediaUploadController as AdminMediaUploadController;
-use App\Http\Controllers\Api\V1\Admin\AiModelPriceController as AdminAiModelPriceController;
 use App\Http\Controllers\Api\V1\Admin\BillingRecordController as AdminBillingRecordController;
 use App\Http\Controllers\Api\V1\AchievementController;
 use App\Http\Controllers\Api\V1\Admin\ChatController as AdminChatController;
@@ -188,7 +187,6 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
 
             Route::apiResource('api-connections', ApiConnectionController::class);
             Route::post('api-connections/{api_connection}/test', [ApiConnectionController::class, 'test']);
-            Route::apiResource('model-prices', AdminAiModelPriceController::class);
             Route::get('billing-records', [AdminBillingRecordController::class, 'index']);
             Route::apiResource('presets', ModelPresetController::class);
             Route::apiResource('prompts', PromptTemplateController::class);
