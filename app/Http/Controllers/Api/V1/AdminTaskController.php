@@ -35,6 +35,8 @@ class AdminTaskController extends AdminCrudController
             'sort_order' => 'nullable|integer',
         ];
         $this->storeRules = $rules;
-        $this->updateRules = collect($rules)->map(fn (string $r): string => 'sometimes|'.$r)->all();
+        $this->updateRules = collect($rules)->map(
+            fn ($rule) => is_array($rule) ? array_merge(['sometimes'], $rule) : 'sometimes|'.$rule,
+        )->all();
     }
 }
