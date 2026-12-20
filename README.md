@@ -74,4 +74,5 @@ Hostinger 托管站点自动同步仓库。
 - **可选环境变量**（`.env.example` 已补充注释）：`TRONGRID_API_KEY`、`TRONGRID_BASE_URL`、`TRONSCAN_BASE_URL`、`MINIMAX_API_KEY` / `MINIMAX_BASE_URL` / `MINIMAX_MEDIA_BASE_URL`。也可在后台支付渠道 / 模型连接里配置密钥，加密落库。
 - 新增接口摘要：`GET /payment-options`、`POST /orders/{id}/submit-tx`、`GET /chat/options`、`PATCH|PUT /chats/{id}`、`DELETE /chats/{id}`、`POST /chats/{id}/regenerate`、`DELETE /chats/{id}/messages/last`、`POST /characters/{id}/unpublish`、`POST /uploads/image`（登录用户，角色封面）；`POST /orders` 现在只接受 USDT 渠道并返回收款信息。
 - 注意事项：正常用户只能看到公开 / 默认 / 自己的预设与公开 / 自己的世界书（生产预设均私密非默认、世界书为 0，故用户端下拉为空属权限正常）；任务表暂无 `publish_card` 任务记录，发布动作已接线，需后台新增任务后显示。AI 生图 / TTS 尚未扣费或限额。
+- 多人设（2026-12-20）：`users.preferences.personas`（最多 20 个，`[{id,name,description}]`）+ `active_persona_id`（新会话默认）；`chat_sessions.context.persona_id` 保存当前对话选择，会话间互不影响；`persona_name/persona_description` 保留为默认人设兼容镜像，旧单人人设自动识别为 `legacy-default`；`PersonaService` 负责校验 / 解析，`PromptAssemblyService` 与开场白变量使用会话人设按需回退默认或账号昵称。接口通过 `PUT /preferences`、`POST /chats`、`PATCH /chats/{id}`、`GET /chat/options` 读写。
 - 完整用户链路、后台配置与实测记录见前端仓库文档 `docs/USER_FLOW.md`（`xiangcaoai`）。
