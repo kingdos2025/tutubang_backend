@@ -60,7 +60,11 @@ class PromptAssemblyService
         $prompts = $this->resolvePrompts($preset);
         $order = $this->resolveOrder($preset, $character);
         $history = $this->history($session);
-        $variables = $this->variables($character, $user);
+        $persona = app(PersonaService::class)->forContext(
+            is_array($user?->preferences) ? $user->preferences : [],
+            is_array($session->context) ? $session->context : [],
+        );
+        $variables = $this->variables($character, $user, $persona);
         $world = $this->worldInfo($session, $character, $this->scanText($history), $variables);
 
         $messages = [];
@@ -72,7 +76,7 @@ class PromptAssemblyService
             if ($identifier === '') {
                 continue;
             }
-            foreach ($this->slot($identifier, $prompts[$identifier] ?? [], $character, $preset, $user, $history, $world, $variables) as $message) {
+            foreach ($this->slot($identifier, $prompts[$identifier] ?? [], $character, $preset, $user, $history, $world, $variables, $persona) as $message) {
                 $messages[] = $message;
             }
         }
@@ -190,11 +194,10 @@ class PromptAssemblyService
         return implode("\n", array_column(array_slice($history, -2), 'content'));
     }
 
-    private function variables($character, $user): array
+    private function variables($character, $user, ?array $persona = null): array
     {
         $now = now();
-        $prefs = is_array($user?->preferences) ? $user->preferences : [];
-        $personaName = trim((string) ($prefs['persona_name'] ?? ''));
+        $personaName = trim((string) ($persona['name'] ?? ''));
         $userName = $personaName !== ''
             ? $personaName
             : (string) ($user?->profile?->display_name ?: $user?->name ?: '用户');
@@ -339,7 +342,8 @@ class PromptAssemblyService
         $user,
         array $history,
         array $world,
-        array $variables
+        array $variables,
+        ?array $persona = null
     ): array {
         if ($identifier === 'chatHistory') {
             return $history;
@@ -386,9 +390,11 @@ class PromptAssemblyService
                 $content = (string) ($character->mes_example ?? '');
                 break;
             case 'personaDescription':
-                $prefs = is_array($user?->preferences) ? $user->preferences : [];
-                $content = trim((string) ($prefs['persona_description'] ?? ''));
-                if ($content === '') {
+                if ($persona !== null) {
+                    // 会话选中的人设优先（空描述不回落账号 bio，避免串用其他人设）
+                    $content = trim((string) ($persona['description'] ?? ''));
+                } else {
+                    // 尚未配置任何人设时保留旧行为：使用账号简介
                     $content = (string) ($user?->profile?->bio ?? '');
                 }
                 break;

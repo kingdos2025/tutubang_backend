@@ -12,6 +12,7 @@ use App\Models\ChatMessage;
 use App\Models\ChatSession;
 use App\Models\ModelPreset;
 use App\Models\WorldBook;
+use App\Services\PersonaService;
 use App\Services\PromptAssemblyService;
 use App\Services\TaskProgressService;
 use Illuminate\Http\JsonResponse;
@@ -37,7 +38,7 @@ class ChatController extends ApiController
     /* ------------------------------------------------------------------ */
 
     /** GET /chat/options —— 供对话页设置面板与新建会话使用 */
-    public function options(): JsonResponse
+    public function options(PersonaService $personas): JsonResponse
     {
         $user = $this->user();
         $connections = $this->availableChatConnections();
@@ -72,6 +73,8 @@ class ChatController extends ApiController
         ])->values();
 
         $prefs = is_array($user->preferences) ? $user->preferences : [];
+        $personaState = $personas->state($prefs);
+        $defaultPersona = $personaState['active'];
 
         return $this->success([
             'chat_configured' => $connections->isNotEmpty(),
@@ -89,9 +92,16 @@ class ChatController extends ApiController
                 'temperature' => 0.8,
             ],
             'persona' => [
-                'name' => (string) ($prefs['persona_name'] ?? ''),
-                'description' => (string) ($prefs['persona_description'] ?? ''),
+                'id' => $defaultPersona['id'] ?? null,
+                'name' => (string) ($defaultPersona['name'] ?? ''),
+                'description' => (string) ($defaultPersona['description'] ?? ''),
             ],
+            'personas' => array_map(fn (array $item) => [
+                'id' => $item['id'],
+                'name' => $item['name'],
+                'description' => $item['description'],
+            ], $personaState['personas']),
+            'active_persona_id' => $personaState['active_persona_id'],
         ]);
     }
 
@@ -246,12 +256,33 @@ class ChatController extends ApiController
         return $model;
     }
 
-    protected function personaName($user): string
+    /**
+     * 会话选择的人设必须是当前账号人设库中存在的条目（防止提交他人 ID 或已删除人设）。
+     */
+    protected function assertPersonaAllowed($user, $raw): ?string
     {
-        $prefs = is_array($user?->preferences) ? $user->preferences : [];
-        $persona = trim((string) ($prefs['persona_name'] ?? ''));
+        $id = trim((string) ($raw ?? ''));
+        if ($id === '') {
+            return null;
+        }
+        $personas = app(PersonaService::class);
+        $state = $personas->state(is_array($user?->preferences) ? $user->preferences : []);
+        if (! $personas->find($state['personas'], $id)) {
+            throw ValidationException::withMessages(['persona_id' => ['所选人设不存在或已被删除，请刷新后重试']]);
+        }
 
-        return $persona !== '' ? $persona : (string) ($user?->profile?->display_name ?: $user?->name ?: '你');
+        return $id;
+    }
+
+    protected function personaName($user, ?array $context = []): string
+    {
+        $persona = app(PersonaService::class)->forContext(
+            is_array($user?->preferences) ? $user->preferences : [],
+            $context ?? [],
+        );
+        $name = trim((string) ($persona['name'] ?? ''));
+
+        return $name !== '' ? $name : (string) ($user?->profile?->display_name ?: $user?->name ?: '你');
     }
 
     /* ------------------------------------------------------------------ */
@@ -278,6 +309,7 @@ class ChatController extends ApiController
             'context' => 'nullable|array',
             'temperature' => 'nullable|numeric|min:0|max:2',
             'model' => 'nullable|string|max:128',
+            'persona_id' => 'nullable|string|max:64',
         ]);
 
         $this->assertPresetAccessible(isset($data['preset_id']) ? (int) $data['preset_id'] : null);
@@ -296,13 +328,29 @@ class ChatController extends ApiController
         if (! empty($data['model'])) {
             $context['model'] = $data['model'];
         }
+        // 会话人设：可新建时直接指定；未指定则使用账号默认人设（由 PromptAssemblyService 解析）
+        if (array_key_exists('persona_id', $data)) {
+            $personaId = $this->assertPersonaAllowed($user, $data['persona_id']);
+            if ($personaId === null) {
+                unset($context['persona_id']);
+            } else {
+                $context['persona_id'] = $personaId;
+            }
+        } elseif (array_key_exists('persona_id', $context)) {
+            $personaId = $this->assertPersonaAllowed($user, $context['persona_id']);
+            if ($personaId === null) {
+                unset($context['persona_id']);
+            } else {
+                $context['persona_id'] = $personaId;
+            }
+        }
         $data['user_id'] = $user->id;
         $data['tenant_id'] = $this->tenantId();
         $data['context'] = $context;
         if (empty($data['title'])) {
             $data['title'] = $character?->name ?: '新对话';
         }
-        unset($data['temperature'], $data['model']);
+        unset($data['temperature'], $data['model'], $data['persona_id']);
 
         $session = ChatSession::create($data);
         $session->load('character');
@@ -319,7 +367,7 @@ class ChatController extends ApiController
         return $this->success(new ChatSessionResource($session));
     }
 
-    /** PATCH /chats/{chat} —— 保存对话设置：模型连接 / 预设 / 温度 / 模型 / 世界书 */
+    /** PATCH /chats/{chat} —— 保存对话设置：模型连接 / 预设 / 温度 / 模型 / 世界书 / 当前人设 */
     public function updateSettings(int $id, Request $request): JsonResponse
     {
         $session = $this->query()->findOrFail($id);
@@ -332,6 +380,7 @@ class ChatController extends ApiController
             'context' => 'sometimes|nullable|array',
             'temperature' => 'sometimes|nullable|numeric|min:0|max:2',
             'model' => 'sometimes|nullable|string|max:128',
+            'persona_id' => 'sometimes|nullable|string|max:64',
         ]);
 
         $updates = [];
@@ -367,6 +416,21 @@ class ChatController extends ApiController
                 unset($context['model']);
             } else {
                 $context['model'] = $model;
+            }
+        }
+        if (array_key_exists('persona_id', $data)) {
+            $personaId = $this->assertPersonaAllowed($this->user(), $data['persona_id']);
+            if ($personaId === null) {
+                unset($context['persona_id']);
+            } else {
+                $context['persona_id'] = $personaId;
+            }
+        } elseif (array_key_exists('context', $data) && is_array($data['context']) && array_key_exists('persona_id', $data['context'])) {
+            $personaId = $this->assertPersonaAllowed($this->user(), $context['persona_id'] ?? null);
+            if ($personaId === null) {
+                unset($context['persona_id']);
+            } else {
+                $context['persona_id'] = $personaId;
             }
         }
         $updates['context'] = $context;
@@ -410,9 +474,10 @@ class ChatController extends ApiController
         if ($greeting === '') {
             return;
         }
+        $personaName = $this->personaName($user, is_array($session->context) ? $session->context : []);
         $greeting = str_replace(
-            ['{{char}}', '{{charIfNotGroup}}', '{{user}}', '{{userName}}'],
-            [$character->name, $character->name, $this->personaName($user), $this->personaName($user)],
+            ['{{char}}', '{{charIfNotGroup}}', '{{charName}}', '{{user}}', '{{userName}}', '{{personaName}}'],
+            [$character->name, $character->name, $character->name, $personaName, $personaName, $personaName],
             $greeting,
         );
         $message = ChatMessage::create([
