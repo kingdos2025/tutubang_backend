@@ -573,6 +573,8 @@ class ChatController extends ApiController
             'messages' => app(PromptAssemblyService::class)->build($session),
             'temperature' => $options['temperature'],
             'stream' => true,
+            // OpenAI 兼容流式接口：要求最后额外返回 usage 块，用于按真实 token 结算。
+            'stream_options' => ['include_usage' => true],
         ];
         foreach (['top_p', 'frequency_penalty', 'presence_penalty'] as $field) {
             if (isset($parameters[$field]) && is_numeric($parameters[$field])) {

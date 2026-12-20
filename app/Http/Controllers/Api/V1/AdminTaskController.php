@@ -29,7 +29,7 @@ class AdminTaskController extends AdminCrudController
             'trigger_config' => 'nullable|array',
             'target_value' => 'nullable|integer|min:1',
             'reward_asset' => 'nullable|in:coins',
-            'reward_amount' => 'nullable|integer|min:0|multiple:100',
+            'reward_amount' => ['nullable', 'integer', 'min:0', 'regex:/^(0|[1-9][0-9]*00)$/'],
             'vip_only' => 'nullable|boolean',
             'is_active' => 'nullable|boolean',
             'sort_order' => 'nullable|integer',
