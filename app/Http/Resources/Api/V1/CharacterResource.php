@@ -9,21 +9,17 @@ class CharacterResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        return [
+        $user = $request->user() ?: auth('sanctum')->user();
+        $isOwner = $user && $this->creator_id !== null && (int) $this->creator_id === (int) $user->id;
+        $canSeePrompts = $user && ($user->isAdmin() || $isOwner);
+
+        $data = [
             'id' => $this->id,
             'tenant_id' => $this->tenant_id,
             'creator_id' => $this->creator_id,
             'name' => $this->name,
             'slug' => $this->slug,
-            'description' => $this->description,
-            'creator_notes' => $this->creator_notes,
-            'personality' => $this->personality,
-            'scenario' => $this->scenario,
-            'first_mes' => $this->first_mes,
-            'mes_example' => $this->mes_example,
-            'system_prompt' => $this->system_prompt,
-            'post_history_instructions' => $this->post_history_instructions,
-            'alternate_greetings' => $this->alternate_greetings,
+            'play_guide' => $this->play_guide,
             'tags_raw' => $this->tags_raw,
             'avatar_url' => $this->avatar_url,
             'cover_url' => $this->cover_url,
@@ -52,5 +48,22 @@ class CharacterResource extends JsonResource
             'created_at' => optional($this->created_at)->toISOString(),
             'updated_at' => optional($this->updated_at)->toISOString(),
         ];
+
+        if ($canSeePrompts) {
+            // 角色卡提示词 / 创作字段仅返回给管理员和角色作者本人，普通用户端不下发。
+            $data = array_merge($data, [
+                'description' => $this->description,
+                'creator_notes' => $this->creator_notes,
+                'personality' => $this->personality,
+                'scenario' => $this->scenario,
+                'first_mes' => $this->first_mes,
+                'mes_example' => $this->mes_example,
+                'system_prompt' => $this->system_prompt,
+                'post_history_instructions' => $this->post_history_instructions,
+                'alternate_greetings' => $this->alternate_greetings,
+            ]);
+        }
+
+        return $data;
     }
 }

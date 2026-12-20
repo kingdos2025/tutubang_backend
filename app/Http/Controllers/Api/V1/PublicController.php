@@ -62,8 +62,7 @@ class PublicController extends ApiController
             $keyword = '%'.$request->string('search')->toString().'%';
             $query->where(function ($q) use ($keyword): void {
                 $q->where('name', 'like', $keyword)
-                    ->orWhere('description', 'like', $keyword)
-                    ->orWhere('personality', 'like', $keyword);
+                    ->orWhere('play_guide', 'like', $keyword);
             });
         }
 

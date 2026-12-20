@@ -9,9 +9,10 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * 游客可见的角色卡资源。
  *
  * 与 CharacterResource 的差异：刻意不返回创作者的私有设定
- * （system_prompt / first_mes / mes_example / scenario / creator_notes / personality /
+ * （description / system_prompt / first_mes / mes_example / scenario / creator_notes / personality /
  * post_history_instructions / alternate_greetings / spec / world_book 等），
  * 只保留「逛店」需要的展示信息，避免未登录用户把创作者的提示词设定爬走。
+ * 用户可见的攻略文本只来自独立字段 play_guide。
  */
 class PublicCharacterResource extends JsonResource
 {
@@ -21,7 +22,7 @@ class PublicCharacterResource extends JsonResource
             'id' => $this->id,
             'name' => $this->name,
             'slug' => $this->slug,
-            'description' => $this->description,
+            'play_guide' => $this->play_guide,
             'avatar_url' => $this->avatar_url,
             'cover_url' => $this->cover_url,
             'nsfw' => (bool) $this->nsfw,

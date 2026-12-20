@@ -27,7 +27,7 @@ class CharacterController extends CrudController
 
     protected array $filters = ['status', 'visibility', 'creator_id'];
 
-    protected array $searchable = ['name', 'description', 'personality'];
+    protected array $searchable = ['name', 'play_guide'];
 
     protected ?string $creatorColumn = 'creator_id';
 
@@ -37,6 +37,7 @@ class CharacterController extends CrudController
             'name' => 'required|string|max:191',
             'slug' => 'nullable|string|max:191',
             'description' => 'nullable|string',
+            'play_guide' => 'nullable|string',
             'creator_notes' => 'nullable|string',
             'personality' => 'nullable|string',
             'scenario' => 'nullable|string',
@@ -55,6 +56,7 @@ class CharacterController extends CrudController
             'status' => 'nullable|in:draft,published,archived',
             'nsfw' => 'nullable|boolean',
             'lead' => 'nullable|in:female,male,other',
+            'rating' => 'nullable|numeric|min:0|max:5',
             'language' => 'nullable|string|max:32',
             'default_preset_id' => 'nullable|integer',
             'default_world_book_id' => 'nullable|integer',
@@ -114,6 +116,8 @@ class CharacterController extends CrudController
             if ($action === 'update') {
                 unset($data['status'], $data['published_at'], $data['source']);
             }
+            // 卡片评级由管理员在后台维护，普通创作者不能自行填写或修改。
+            unset($data['rating']);
         }
 
         if (array_key_exists('default_preset_id', $data) && $data['default_preset_id'] !== null) {
