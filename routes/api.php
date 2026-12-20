@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\Admin\UserController as AdminUserController;
 use App\Http\Controllers\Api\V1\Admin\WalletTransactionController as AdminWalletTransactionController;
 use App\Http\Controllers\Api\V1\Admin\MediaUploadController as AdminMediaUploadController;
+use App\Http\Controllers\Api\V1\Admin\ChatController as AdminChatController;
 use App\Http\Controllers\Api\V1\AdminAuditLogController;
 use App\Http\Controllers\Api\V1\AdminTaskController;
 use App\Http\Controllers\Api\V1\ApiConnectionController;
@@ -191,6 +192,9 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
             Route::get('wallet-transactions', [AdminWalletTransactionController::class, 'index']);
             Route::post('wallet-transactions/{id}/reverse', [AdminWalletTransactionController::class, 'reverse']);
             Route::post('uploads/image', [AdminMediaUploadController::class, 'store']);
+            Route::get('chats', [AdminChatController::class, 'index']);
+            Route::get('chats/{id}', [AdminChatController::class, 'show'])->whereNumber('id');
+            Route::delete('chats/{id}', [AdminChatController::class, 'destroy'])->whereNumber('id');
             Route::post('notifications', [CommunityController::class, 'notify']);
             Route::get('audit-logs', [AdminAuditLogController::class, 'index']);
         });
