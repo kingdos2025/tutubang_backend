@@ -3,10 +3,12 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Resources\Api\V1\GenericResource;
+use App\Models\CoinLot;
 use App\Models\User;
 use App\Models\WalletAccount;
 use App\Models\WalletTransaction;
 use App\Services\WalletService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -15,14 +17,31 @@ class WalletController extends ApiController
     public function show(): JsonResponse
     {
         $user = $this->user();
-        $wallet = WalletAccount::firstOrCreate(['user_id' => $user->id]);
+        $wallet = app(WalletService::class)->expireCoinsForUser($user);
+        $lots = CoinLot::query()
+            ->where('user_id', $user->id)
+            ->where('remaining_amount', '>', 0)
+            ->where('expires_at', '>', now())
+            ->orderBy('expires_at')
+            ->orderBy('id')
+            ->get();
+        $data = (new GenericResource($wallet->loadMissing('user')))->resolve();
+        $data['available_coins'] = max(0, (int) $wallet->coins - (int) $wallet->locked_coins);
+        $data['available_diamonds'] = max(0, (int) $wallet->diamonds - (int) $wallet->locked_diamonds);
+        $data['coin_expires_at'] = optional($lots->first())->expires_at?->toISOString();
+        $data['coin_lots'] = $lots->map(fn (CoinLot $lot): array => [
+            'id' => $lot->id,
+            'remaining_amount' => (int) $lot->remaining_amount,
+            'expires_at' => optional($lot->expires_at)->toISOString(),
+        ])->values();
 
-        return $this->success(new GenericResource($wallet->loadMissing('user')));
+        return $this->success($data);
     }
 
     public function transactions(): JsonResponse
     {
         $user = $this->user();
+        app(WalletService::class)->expireCoinsForUser($user);
         $query = WalletTransaction::where('user_id', $user->id);
 
         if (request()->filled('asset')) {
@@ -49,6 +68,9 @@ class WalletController extends ApiController
         ]);
         $user = User::findOrFail($data['user_id']);
         $amount = (int) $data['amount'];
+        if (abs($amount) % 100 !== 0) {
+            return $this->fail('资产最小单位为 100，调整数量必须为 100 的整数倍', 422);
+        }
 
         try {
             $service = $amount > 0

@@ -74,6 +74,14 @@ class TaskController extends ApiController
             return $this->fail('奖励已领取', 409);
         }
 
+        if ($task->reward_asset !== 'coins') {
+            return $this->fail('当前任务奖励仅支持金币，钻石只能通过充值获得', 422);
+        }
+        $rewardAmount = (int) $task->reward_amount;
+        if ($rewardAmount <= 0 || $rewardAmount % 100 !== 0) {
+            return $this->fail('任务奖励金币必须为 100 的正整数倍', 422);
+        }
+
         try {
             DB::transaction(function () use ($progress, $wallet, $user, $task): void {
                 // 行锁 + 二次状态断言：并发两次领取时只有第一个事务能把 claim 改成 claimed。
@@ -85,7 +93,16 @@ class TaskController extends ApiController
                     throw new RuntimeException('任务尚未完成');
                 }
                 $locked->update(['status' => 'claimed', 'claimed_at' => now()]);
-                $wallet->credit($user, $task->reward_asset, (int) $task->reward_amount, 'reward', 'task', $task->id, $task->title);
+                $wallet->credit(
+                    $user,
+                    'coins',
+                    (int) $task->reward_amount,
+                    'reward',
+                    'task_claim',
+                    $locked->id,
+                    $task->title,
+                    'task_claim:'.$locked->id,
+                );
             });
         } catch (RuntimeException $e) {
             return $this->fail($e->getMessage(), str_contains($e->getMessage(), '已领取') ? 409 : 422);

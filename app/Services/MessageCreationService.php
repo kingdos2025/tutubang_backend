@@ -7,6 +7,7 @@ use App\Models\ApiConnection;
 use App\Models\ChatMessage;
 use App\Models\ChatSession;
 use App\Models\MessageCreation;
+use App\Models\User;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -36,7 +37,7 @@ class MessageCreationService
         'ko' => '한국어',
     ];
 
-    public function __construct(protected MiniMaxMediaService $media) {}
+    public function __construct(protected MiniMaxMediaService $media, protected BillingService $billing) {}
 
     public function activeConnection(string $type, ?int $tenantId): ?ApiConnection
     {
@@ -110,8 +111,34 @@ class MessageCreationService
             'target_label' => $targetLabel,
         ], $source, $hash, $connection->provider, $model);
         $started = microtime(true);
+        $translationMessages = [
+            [
+                'role' => 'system',
+                'content' => 'You are a professional translator. Translate the user-supplied text into '
+                    .$targetLabel.' ('.$target.'). Preserve the original meaning, tone, names, paragraphs and Markdown formatting. Return only the translation, with no notes, explanations, or surrounding quotes.',
+            ],
+            ['role' => 'user', 'content' => $source],
+        ];
+        $translationMaxTokens = max(1, min(4096, (int) config('billing.translation_max_output_tokens', 4096)));
+        $billingRecord = null;
 
         try {
+            $billingRecord = $this->billing->holdTokenUsage(
+                User::findOrFail($session->user_id),
+                $model,
+                'chat',
+                $translationMessages,
+                $translationMaxTokens,
+                'message_creation:'.$creation->id.':translation',
+                'translation',
+                [
+                    'provider' => $connection->provider,
+                    'api_connection_id' => $connection->id,
+                    'chat_session_id' => $session->id,
+                    'chat_message_id' => $message->id,
+                    'message_creation_id' => $creation->id,
+                ],
+            );
             $request = Http::withToken((string) $connection->api_key_encrypted)
                 ->acceptJson()
                 ->timeout(90);
@@ -121,15 +148,9 @@ class MessageCreationService
 
             $response = $request->post(rtrim((string) $connection->base_url, '/').'/chat/completions', [
                 'model' => $model,
-                'messages' => [
-                    [
-                        'role' => 'system',
-                        'content' => 'You are a professional translator. Translate the user-supplied text into '
-                            .$targetLabel.' ('.$target.'). Preserve the original meaning, tone, names, paragraphs and Markdown formatting. Return only the translation, with no notes, explanations, or surrounding quotes.',
-                    ],
-                    ['role' => 'user', 'content' => $source],
-                ],
+                'messages' => $translationMessages,
                 'temperature' => 0.2,
+                'max_tokens' => $translationMaxTokens,
                 'stream' => false,
             ]);
 
@@ -158,12 +179,34 @@ class MessageCreationService
                 throw new \RuntimeException('翻译模型没有返回内容');
             }
 
+            $usage = is_array($json['usage'] ?? null) ? $this->billing->normalizeUpstreamUsage($json['usage']) : null;
+            if (! $usage || (($usage['input_tokens'] + $usage['output_tokens']) === 0)) {
+                $usage = [
+                    'input_tokens' => $this->billing->estimateMessagesTokens($translationMessages),
+                    'cached_input_tokens' => 0,
+                    'cache_write_tokens' => 0,
+                    'output_tokens' => $this->billing->estimateTextTokens(trim($text)),
+                    'reasoning_tokens' => 0,
+                    'usage_source' => 'estimated',
+                ];
+            } else {
+                $usage['usage_source'] = 'upstream';
+            }
+            $billed = $this->billing->settleToken($billingRecord->id, $usage);
+
             $creation->update([
                 'status' => 'completed',
                 'result' => [
                     'text' => trim($text),
                     'target_lang' => $target,
                     'target_label' => $targetLabel,
+                    'billing' => [
+                        'points' => (int) $billed->rounded_points,
+                        'coins' => (int) $billed->charged_coins,
+                        'diamonds' => (int) $billed->charged_diamonds,
+                        'tokens' => (int) $billed->total_tokens,
+                        'usage_source' => $billed->usage_source,
+                    ],
                 ],
                 'error' => null,
                 'latency_ms' => (int) round((microtime(true) - $started) * 1000),
@@ -171,6 +214,12 @@ class MessageCreationService
 
             return $creation;
         } catch (Throwable $e) {
+            if ($billingRecord) {
+                try {
+                    $this->billing->release($billingRecord->id, $e->getMessage(), 'failed');
+                } catch (Throwable $ignored) {
+                }
+            }
             $creation->update([
                 'status' => 'failed',
                 'error' => mb_substr($e->getMessage(), 0, 1000),
@@ -233,14 +282,31 @@ class MessageCreationService
             'prompt_optimizer' => $optimizer,
         ], $source, $hash, $connection?->provider ?: ApiConnection::PROVIDER_MINIMAX, $model);
         $started = microtime(true);
+        $billingRecord = null;
 
         try {
+            $billingRecord = $this->billing->holdMediaUsage(
+                User::findOrFail($session->user_id),
+                $model,
+                'image',
+                $count,
+                'message_creation:'.$creation->id.':image',
+                'image',
+                [
+                    'provider' => $connection?->provider ?: ApiConnection::PROVIDER_MINIMAX,
+                    'api_connection_id' => $connection?->id,
+                    'chat_session_id' => $session->id,
+                    'chat_message_id' => $message->id,
+                    'message_creation_id' => $creation->id,
+                ],
+            );
             $result = $media->generateImages($prompt, $model, $aspect, $count, $optimizer);
             $files = is_array($result['files'] ?? null) ? $result['files'] : [];
             if ($files === []) {
                 throw new \RuntimeException('图像接口没有返回图片');
             }
             $urls = array_map(fn (string $file): string => '/api/v1/media/images/'.$file, $files);
+            $billed = $this->billing->settleMedia($billingRecord->id, count($files));
 
             $creation->update([
                 'status' => 'completed',
@@ -249,6 +315,12 @@ class MessageCreationService
                     'urls' => $urls,
                     'aspect_ratio' => $aspect,
                     'prompt' => $prompt,
+                    'billing' => [
+                        'points' => (int) $billed->rounded_points,
+                        'coins' => (int) $billed->charged_coins,
+                        'diamonds' => (int) $billed->charged_diamonds,
+                        'unit_count' => (float) $billed->unit_count,
+                    ],
                 ],
                 'error' => null,
                 'latency_ms' => (int) ($result['latency_ms'] ?? round((microtime(true) - $started) * 1000)),
@@ -256,6 +328,12 @@ class MessageCreationService
 
             return $creation;
         } catch (Throwable $e) {
+            if ($billingRecord) {
+                try {
+                    $this->billing->release($billingRecord->id, $e->getMessage(), 'failed');
+                } catch (Throwable $ignored) {
+                }
+            }
             $creation->update([
                 'status' => 'failed',
                 'error' => mb_substr($e->getMessage(), 0, 1000),
@@ -358,8 +436,24 @@ class MessageCreationService
             $model,
         );
         $started = microtime(true);
+        $billingRecord = null;
 
         try {
+            $billingRecord = $this->billing->holdMediaUsage(
+                User::findOrFail($session->user_id),
+                $model,
+                'tts',
+                mb_strlen($text),
+                'message_creation:'.$creation->id.':voice',
+                'voice',
+                [
+                    'provider' => $connection?->provider ?: ApiConnection::PROVIDER_MINIMAX,
+                    'api_connection_id' => $connection?->id,
+                    'chat_session_id' => $session->id,
+                    'chat_message_id' => $message->id,
+                    'message_creation_id' => $creation->id,
+                ],
+            );
             $result = $media->generateSpeech(
                 $text,
                 $voiceId,
@@ -377,6 +471,7 @@ class MessageCreationService
             File::ensureDirectoryExists($media->voicesDir());
             $file = Str::uuid()->toString().'.'.$format;
             file_put_contents($media->voicesDir().DIRECTORY_SEPARATOR.$file, $bytes);
+            $billed = $this->billing->settleMedia($billingRecord->id, mb_strlen($text));
 
             $creation->update([
                 'status' => 'completed',
@@ -388,6 +483,12 @@ class MessageCreationService
                     'format' => $format,
                     'file_size' => strlen($bytes),
                     'duration_ms' => $result['duration_ms'] ?? null,
+                    'billing' => [
+                        'points' => (int) $billed->rounded_points,
+                        'coins' => (int) $billed->charged_coins,
+                        'diamonds' => (int) $billed->charged_diamonds,
+                        'unit_count' => (float) $billed->unit_count,
+                    ],
                 ],
                 'error' => null,
                 'latency_ms' => (int) ($result['latency_ms'] ?? round((microtime(true) - $started) * 1000)),
@@ -395,6 +496,12 @@ class MessageCreationService
 
             return $creation;
         } catch (Throwable $e) {
+            if ($billingRecord) {
+                try {
+                    $this->billing->release($billingRecord->id, $e->getMessage(), 'failed');
+                } catch (Throwable $ignored) {
+                }
+            }
             $creation->update([
                 'status' => 'failed',
                 'error' => mb_substr($e->getMessage(), 0, 1000),

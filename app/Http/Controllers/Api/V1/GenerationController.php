@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Exceptions\BillingException;
 use App\Models\ApiConnection;
 use App\Models\ImageGeneration;
 use App\Models\VoiceGeneration;
+use App\Services\BillingService;
 use App\Services\MiniMaxMediaService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -21,7 +23,7 @@ use Throwable;
  */
 class GenerationController extends ApiController
 {
-    public function __construct(protected MiniMaxMediaService $media) {}
+    public function __construct(protected MiniMaxMediaService $media, protected BillingService $billing) {}
 
     /** GET /media/options —— 供前端展示可选模型 / 比例 / 音色 */
     public function options(): JsonResponse
@@ -144,7 +146,21 @@ class GenerationController extends ApiController
             'status' => 'pending',
         ]);
 
+        $billingRecord = null;
         try {
+            $billingRecord = $this->billing->holdMediaUsage(
+                $this->user(),
+                (string) $record->model,
+                'image',
+                (int) $record->n,
+                'image_generation:'.$record->id,
+                'image',
+                [
+                    'provider' => $connection?->provider ?: ApiConnection::PROVIDER_MINIMAX,
+                    'api_connection_id' => $connection?->id,
+                    'image_generation_id' => $record->id,
+                ],
+            );
             $result = $media->generateImages(
                 $record->prompt,
                 $record->model,
@@ -157,13 +173,20 @@ class GenerationController extends ApiController
                 'files' => $result['files'],
                 'latency_ms' => $result['latency_ms'],
             ]);
+            $this->billing->settleMedia($billingRecord->id, max(1, count($result['files'] ?? [])));
 
             return $this->success($this->imagePayload($record->fresh()), '图片已生成', 201);
         } catch (Throwable $e) {
+            if ($billingRecord) {
+                try {
+                    $this->billing->release($billingRecord->id, $e->getMessage(), 'failed');
+                } catch (Throwable $ignored) {
+                }
+            }
             $message = mb_substr($e->getMessage(), 0, 1000);
             $record->update(['status' => 'failed', 'error' => $message]);
 
-            return $this->fail($message, 502);
+            return $this->fail($message, $e instanceof BillingException ? $e->status : 502);
         }
     }
 
@@ -250,7 +273,21 @@ class GenerationController extends ApiController
             'status' => 'pending',
         ]);
 
+        $billingRecord = null;
         try {
+            $billingRecord = $this->billing->holdMediaUsage(
+                $this->user(),
+                (string) $record->model,
+                'tts',
+                mb_strlen((string) $record->text),
+                'voice_generation:'.$record->id,
+                'voice',
+                [
+                    'provider' => $connection?->provider ?: ApiConnection::PROVIDER_MINIMAX,
+                    'api_connection_id' => $connection?->id,
+                    'voice_generation_id' => $record->id,
+                ],
+            );
             $result = $media->generateSpeech(
                 $record->text,
                 $record->voice_id,
@@ -271,13 +308,20 @@ class GenerationController extends ApiController
                 'duration_ms' => $result['duration_ms'],
                 'latency_ms' => $result['latency_ms'],
             ]);
+            $this->billing->settleMedia($billingRecord->id, mb_strlen((string) $record->text));
 
             return $this->success($this->voicePayload($record->fresh()), '语音已生成', 201);
         } catch (Throwable $e) {
+            if ($billingRecord) {
+                try {
+                    $this->billing->release($billingRecord->id, $e->getMessage(), 'failed');
+                } catch (Throwable $ignored) {
+                }
+            }
             $message = mb_substr($e->getMessage(), 0, 1000);
             $record->update(['status' => 'failed', 'error' => $message]);
 
-            return $this->fail($message, 502);
+            return $this->fail($message, $e instanceof BillingException ? $e->status : 502);
         }
     }
 

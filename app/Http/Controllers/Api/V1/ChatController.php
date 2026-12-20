@@ -2,17 +2,20 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Exceptions\BillingException;
 use App\Events\ChatMessageCreated;
 use App\Events\ResourceChanged;
 use App\Http\Resources\Api\V1\ChatMessageResource;
 use App\Http\Resources\Api\V1\ChatSessionResource;
 use App\Models\ApiConnection;
+use App\Models\AiBillingRecord;
 use App\Models\Character;
 use App\Models\ChatMessage;
 use App\Models\ChatSession;
 use App\Models\ModelPreset;
 use App\Models\WorldBook;
 use App\Services\PersonaService;
+use App\Services\BillingService;
 use App\Services\PromptAssemblyService;
 use App\Services\TaskProgressService;
 use Illuminate\Http\JsonResponse;
@@ -20,6 +23,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -574,10 +579,12 @@ class ChatController extends ApiController
                 $payload[$field] = (float) $parameters[$field];
             }
         }
+        $maxLimit = max(1, (int) config('billing.max_output_tokens', 4096));
+        $defaultMax = min($maxLimit, max(1, (int) config('billing.default_max_output_tokens', 1024)));
         $maxTokens = $parameters['openai_max_tokens'] ?? $parameters['max_tokens'] ?? null;
-        if (is_numeric($maxTokens) && (int) $maxTokens > 0) {
-            $payload['max_tokens'] = (int) $maxTokens;
-        }
+        $payload['max_tokens'] = (is_numeric($maxTokens) && (int) $maxTokens > 0)
+            ? min((int) $maxTokens, $maxLimit)
+            : $defaultMax;
 
         return $payload;
     }
@@ -625,9 +632,6 @@ class ChatController extends ApiController
         ]);
         $this->broadcastMessage($session, $userMessage);
 
-        // 真实动作推进任务：每发一条消息，chat_count 类任务进度 +1（达到目标 → 可领取）
-        app(TaskProgressService::class)->bump($this->user(), 'chat_count', 1);
-
         $session->forceFill([
             'message_count' => $session->messages()->count(),
             'last_message_at' => now(),
@@ -638,8 +642,38 @@ class ChatController extends ApiController
         $payload = $this->upstreamPayload($session, $options);
         Cache::forget($this->stopKey($session));
 
-        return response()->stream(function () use ($session, $connection, $payload): void {
-            $this->relayUpstream($session, $connection, $payload);
+        try {
+            $billing = app(BillingService::class)->holdTokenUsage(
+                $this->user(),
+                (string) $payload['model'],
+                'chat',
+                $payload['messages'],
+                (int) $payload['max_tokens'],
+                'chat:send:'.$userMessage->id,
+                'chat',
+                [
+                    'provider' => $connection->provider,
+                    'api_connection_id' => $connection->id,
+                    'chat_session_id' => $session->id,
+                    'chat_message_id' => $userMessage->id,
+                ],
+            );
+        } catch (BillingException $e) {
+            $userMessage->delete();
+            $latest = $session->messages()->orderByDesc('id')->first();
+            $session->forceFill([
+                'message_count' => $session->messages()->count(),
+                'last_message_at' => $latest?->created_at,
+            ])->save();
+
+            return $this->errorStream($e->getMessage());
+        }
+
+        // 真实动作推进任务：每发一条消息，chat_count 类任务进度 +1（达到目标 → 可领取）
+        app(TaskProgressService::class)->bump($this->user(), 'chat_count', 1);
+
+        return response()->stream(function () use ($session, $connection, $payload, $billing): void {
+            $this->relayUpstream($session, $connection, $payload, $billing);
         }, 200, $this->sseHeaders());
     }
 
@@ -690,8 +724,27 @@ class ChatController extends ApiController
         $payload = $this->upstreamPayload($session->fresh(['character', 'preset']), $options);
         Cache::forget($this->stopKey($session));
 
-        return response()->stream(function () use ($session, $connection, $payload): void {
-            $this->relayUpstream($session, $connection, $payload);
+        try {
+            $billing = app(BillingService::class)->holdTokenUsage(
+                $this->user(),
+                (string) $payload['model'],
+                'chat',
+                $payload['messages'],
+                (int) $payload['max_tokens'],
+                'chat:regen:'.Str::uuid()->toString(),
+                'regenerate',
+                [
+                    'provider' => $connection->provider,
+                    'api_connection_id' => $connection->id,
+                    'chat_session_id' => $session->id,
+                ],
+            );
+        } catch (BillingException $e) {
+            return $this->errorStream($e->getMessage());
+        }
+
+        return response()->stream(function () use ($session, $connection, $payload, $billing): void {
+            $this->relayUpstream($session, $connection, $payload, $billing);
         }, 200, $this->sseHeaders());
     }
 
@@ -741,11 +794,13 @@ class ChatController extends ApiController
      * 只透传 content 与阶段状态：reasoning_content 仅累计后落到数据库列，
      * 不向前端发送推理正文，只在等待响应 / 模型开始思考时发送 thinking 状态事件。
      */
-    protected function relayUpstream(ChatSession $session, ApiConnection $connection, array $payload): void
+    protected function relayUpstream(ChatSession $session, ApiConnection $connection, array $payload, ?AiBillingRecord $billing = null): void
     {
         $startedAt = microtime(true);
         $content = '';
         $reasoning = '';
+        $usage = null;
+        $billingService = app(BillingService::class);
         $thinkingReasoningSent = false;
         $finishReason = null;
         $error = null;
@@ -821,6 +876,12 @@ class ChatController extends ApiController
                                 : (string) $err;
                             break;
                         }
+                        if (isset($json['usage']) && is_array($json['usage'])) {
+                            $parsedUsage = $billingService->normalizeUpstreamUsage($json['usage']);
+                            if (($parsedUsage['input_tokens'] + $parsedUsage['output_tokens']) > 0) {
+                                $usage = $parsedUsage;
+                            }
+                        }
 
                         if (! $metaSent) {
                             $this->sse(['type' => 'meta', 'model' => $json['model'] ?? $payload['model']]);
@@ -876,6 +937,7 @@ class ChatController extends ApiController
             ]);
             $this->updateSessionAfterReply($session);
             Cache::forget($stopKey);
+            $this->releaseBillingHold($billing, $error ?: '上游未返回内容', 'failed');
             $this->sse(['type' => 'error', 'message' => $error, 'message_id' => $failed->id]);
 
             return;
@@ -884,6 +946,7 @@ class ChatController extends ApiController
         if ($cancelled && trim($content) === '') {
             $this->updateSessionAfterReply($session);
             Cache::forget($stopKey);
+            $this->releaseBillingHold($billing, '用户取消生成，未产生输出', 'released');
             $this->sse(['type' => 'done', 'message_id' => null, 'finish_reason' => $finishReason, 'stopped' => true]);
 
             return;
@@ -900,12 +963,54 @@ class ChatController extends ApiController
             'provider' => $connection->provider,
             'latency_ms' => $latency,
         ]);
+
+        $billedRecord = null;
+        if ($billing) {
+            try {
+                $usageSource = 'upstream';
+                if (! $usage) {
+                    $usage = [
+                        'input_tokens' => $billingService->estimateMessagesTokens($payload['messages'] ?? []),
+                        'cached_input_tokens' => 0,
+                        'cache_write_tokens' => 0,
+                        'output_tokens' => $billingService->estimateTextTokens($content.($reasoning !== '' ? "\n".$reasoning : '')),
+                        'reasoning_tokens' => 0,
+                    ];
+                    $usageSource = 'estimated';
+                }
+                $billedRecord = $billingService->settleToken($billing->id, $usage + ['usage_source' => $usageSource]);
+                if ($billedRecord->status === 'settled') {
+                    $assistant->forceFill([
+                        'tokens' => (int) $billedRecord->total_tokens,
+                        'cost' => (float) $billedRecord->revenue_usd,
+                    ])->save();
+                }
+            } catch (\Throwable $billingError) {
+                Log::error('AI chat billing settle failed: '.$billingError->getMessage(), ['billing_id' => $billing->id]);
+                $this->releaseBillingHold($billing, '计费结算失败: '.$billingError->getMessage(), 'failed');
+            }
+        }
         $this->updateSessionAfterReply($session);
+        if ($billedRecord && $billedRecord->status === 'settled') {
+            $freshSession = ChatSession::find($session->id);
+            if ($freshSession) {
+                $freshSession->forceFill([
+                    'total_tokens' => (int) $freshSession->total_tokens + (int) $billedRecord->total_tokens,
+                    'total_cost' => (float) $freshSession->total_cost + (float) $billedRecord->revenue_usd,
+                ])->save();
+            }
+        }
         $this->broadcastMessage($session, $assistant);
         Cache::forget($stopKey);
 
         if ($error !== null) {
-            $this->sse(['type' => 'error', 'message' => $error, 'message_id' => $assistant->id, 'stopped' => true]);
+            $this->sse([
+                'type' => 'error',
+                'message' => $error,
+                'message_id' => $assistant->id,
+                'stopped' => true,
+                'billing' => $this->billingPayload($billedRecord),
+            ]);
 
             return;
         }
@@ -915,7 +1020,35 @@ class ChatController extends ApiController
             'message_id' => $assistant->id,
             'finish_reason' => $finishReason,
             'stopped' => $cancelled,
+            'billing' => $this->billingPayload($billedRecord),
         ]);
+    }
+
+    protected function releaseBillingHold(?AiBillingRecord $billing, string $error, string $status = 'failed'): void
+    {
+        if (! $billing) {
+            return;
+        }
+        try {
+            app(BillingService::class)->release($billing->id, $error, $status);
+        } catch (\Throwable $e) {
+            Log::warning('AI billing hold release failed: '.$e->getMessage(), ['billing_id' => $billing->id]);
+        }
+    }
+
+    protected function billingPayload(?AiBillingRecord $record): ?array
+    {
+        if (! $record || $record->status !== 'settled') {
+            return null;
+        }
+
+        return [
+            'points' => (int) $record->rounded_points,
+            'coins' => (int) $record->charged_coins,
+            'diamonds' => (int) $record->charged_diamonds,
+            'tokens' => (int) $record->total_tokens,
+            'usage_source' => $record->usage_source,
+        ];
     }
 
     protected function updateSessionAfterReply(ChatSession $session): void

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Exceptions\CreationException;
+use App\Exceptions\BillingException;
 use App\Http\Resources\Api\V1\MessageCreationResource;
 use App\Models\ChatMessage;
 use App\Models\ChatSession;
@@ -113,6 +114,8 @@ class MessageCreationController extends ApiController
             );
         } catch (ValidationException $e) {
             throw $e;
+        } catch (BillingException $e) {
+            return $this->fail($e->getMessage(), $e->status);
         } catch (CreationException $e) {
             return $this->fail($e->getMessage(), $e->status);
         } catch (Throwable $e) {

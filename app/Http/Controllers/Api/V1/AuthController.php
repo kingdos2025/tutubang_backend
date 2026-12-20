@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\UserProfile;
 use App\Models\WalletAccount;
 use App\Services\TaskProgressService;
+use App\Services\WalletService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -82,6 +83,7 @@ class AuthController extends ApiController
 
         Auth::login($user);
         $user->forceFill(['last_login_at' => now()])->saveQuietly();
+        app(WalletService::class)->expireCoinsForUser($user);
         $token = $user->createToken('xiangcaoai-'.Str::limit($request->userAgent() ?? 'web', 40), $this->abilitiesFor($user));
 
         return $this->success([
@@ -113,6 +115,9 @@ class AuthController extends ApiController
         if (! $user) {
             return $this->fail('未登录', 401);
         }
+
+        app(WalletService::class)->expireCoinsForUser($user);
+        $user->unsetRelation('wallet');
 
         return $this->success(new UserResource($user->loadMissing(['profile', 'wallet', 'tenant'])));
     }

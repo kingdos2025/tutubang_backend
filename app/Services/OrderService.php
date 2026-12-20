@@ -68,7 +68,7 @@ class OrderService
                 $user->update(['vip_until' => $expires]);
                 $bonus = (int) $plan->bonus_diamonds;
                 if ($bonus > 0) {
-                    $wallet->credit($user, 'diamonds', $bonus, 'purchase', 'order', $locked->id, $plan->name.' 赠送钻石');
+                    $wallet->credit($user, 'diamonds', $bonus, 'purchase', 'order', $locked->id, $plan->name.' 赠送钻石', 'order:'.$locked->id.':diamonds');
                 }
             }
 

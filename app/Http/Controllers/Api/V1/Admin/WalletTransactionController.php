@@ -85,9 +85,9 @@ class WalletTransactionController extends ApiController
         try {
             $user = User::query()->findOrFail($transaction->user_id);
             if ($amount > 0) {
-                $wallet->debit($user, (string) $transaction->asset, $amount, 'admin_adjust', 'wallet_reversal', $transaction->id, $description);
+                $wallet->debit($user, (string) $transaction->asset, $amount, 'admin_adjust', 'wallet_reversal', $transaction->id, $description, 'wallet_reversal:'.$transaction->id);
             } else {
-                $wallet->credit($user, (string) $transaction->asset, abs($amount), 'admin_adjust', 'wallet_reversal', $transaction->id, $description);
+                $wallet->credit($user, (string) $transaction->asset, abs($amount), 'admin_adjust', 'wallet_reversal', $transaction->id, $description, 'wallet_reversal:'.$transaction->id);
             }
         } catch (RuntimeException $e) {
             return $this->fail($e->getMessage(), 422);
