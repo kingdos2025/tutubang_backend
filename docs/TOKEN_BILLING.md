@@ -57,3 +57,26 @@
 ## 上线注意
 
 部署后必须在后台对应模型连接中为实际使用的模型填写启用价格，否则调用会被 503 拦截。当前线上对话连接默认模型 `MiniMax-M3.1-Flash`；生图 `image-01` / `image-01-live`；TTS `speech-2.8-hd` 等模型名需与连接实际使用的模型名完全一致（区分大小写）。
+
+## MiniMax 官方定价落库（2026-12-21）
+
+平台以 USD 计费，因此采用 MiniMax **国际站 USD 官方标价**直接作为用户收费价（不再乘倍率），并通过对话 / 生图 / TTS 模型管理表单写入 `api_connections`，保存时同步到 `ai_model_prices`。
+
+| 类型 | 模型 | 后台字段 / 落库值 | 官方原价与口径 |
+| --- | --- | --- | --- |
+| 对话 | `MiniMax-M3.1-Flash` | `input_price=0.15`、`output_price=0.60`、`cache_read_price=0.015`（USD / 1M tokens）；`cache_write_price` 留空按输入价 | 官方国际站：输入 $0.15、输出 $0.60、缓存读取 $0.015 / 1M tokens |
+| 生图 | `image-01`、`image-01-live` | `unit_price=0.0035`（USD / 张），各建一条模型连接 | 官方历史模型价：$0.0035 / 张（国内站参考价 ¥0.025 / 张） |
+| TTS（HD） | `speech-2.8-hd`、`speech-2.6-hd`、`speech-02-hd` | `unit_seconds=10`、`unit_price=0.01`（USD / 10 秒，即 $0.001/秒） | 官方国际站：$100 / 1M 计费字符 = $0.10 / 1k 字符 |
+| TTS（Turbo） | `speech-2.8-turbo`、`speech-2.6-turbo`、`speech-02-turbo` | `unit_seconds=10`、`unit_price=0.006`（USD / 10 秒，即 $0.0006/秒） | 官方国际站：$60 / 1M 计费字符 = $0.06 / 1k 字符 |
+
+**TTS 字符价 → 按秒价的换算假设**：MiniMax 官方按输入字符计费（1 个汉字算 2 个计费字符，英文/标点/空格各 1 个；国内站同步 T2A 为 HD ¥3.50/万字符、Turbo ¥2.00/万字符）。本平台按秒计费，采用约 **10 个计费字符/秒**（约 5 个汉字/秒，对应 1x 语速）作换算基准：
+
+- HD：$0.10 / 1k 字符 ÷ 100 = **$0.001 / 秒** → 每 10 秒 $0.01；
+- Turbo：$0.06 / 1k 字符 ÷ 100 = **$0.0006 / 秒** → 每 10 秒 $0.006。
+
+换算值已按后台「每 10 秒收多少 USD」写入；实际结算使用 MiniMax 返回的 `extra_info.audio_length`（毫秒）换算真实秒数，因此不同语速按实际音频时长计费。官方对上游仍按计费字符结算，折算价与实际上游账单之间可能因语速、语言、字符类型存在差异；如上游调价或需调整毛利，直接改模型连接里的计费字段即可。
+
+官方定价来源：
+
+- MiniMax 国际站定价概览（USD）：<https://platform.minimax.io/docs/pricing/overview>
+- MiniMax 国内站按量计费 / 定价概览（CNY 及 TTS 字符计量规则）：<https://platform.minimax.cn/docs/pricing/overview>、<https://platform.minimax.cn/docs/guides/pricing-paygo>
