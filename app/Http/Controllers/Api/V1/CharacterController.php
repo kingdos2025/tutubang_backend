@@ -288,7 +288,8 @@ class CharacterController extends CrudController
         $this->authorizeWrite();
         $data = $request->validate([
             'content' => 'required_without:file|string',
-            'file' => 'nullable|file|max:20480',
+            // 线上 PHP 允许 256MB；部分 Chub PNG 角色卡超过 20MB，放宽到 64MB 以保留原图与内嵌元数据
+            'file' => 'nullable|file|max:65536',
             'name' => 'nullable|string|max:191',
         ]);
 
