@@ -275,7 +275,7 @@ class MessageCreationService
     ): MessageCreation {
         $source = (string) $message->content;
         $hash = hash('sha256', $source);
-        $connection = $this->activeConnection(self::TYPE_TTS, $this->tenantFor($session, $tenantId));
+        $connection = $this->activeConnection(ApiConnection::TYPE_TTS, $this->tenantFor($session, $tenantId));
         $media = $this->media->using($connection);
 
         if (! $media->configured()) {
@@ -287,7 +287,7 @@ class MessageCreationService
             );
         }
 
-        $models = $this->modelsFor(self::TYPE_TTS, $connection);
+        $models = $this->modelsFor(ApiConnection::TYPE_TTS, $connection);
         $model = (string) ($data['model'] ?? ($connection?->default_model ?: ApiConnection::TTS_DEFAULT_MODEL));
         if (! in_array($model, $models, true)) {
             throw ValidationException::withMessages(['model' => ['所选语音模型不可用']]);
