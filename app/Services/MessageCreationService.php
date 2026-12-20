@@ -122,6 +122,8 @@ class MessageCreationService
         // 按原文长度估算译文篇幅上限，避免短句翻译预授权过高；长文本仍有 4096 上限。
         $translationCap = max(1, (int) config('billing.translation_max_output_tokens', 4096));
         $translationMaxTokens = max(256, min($translationCap, $this->billing->estimateTextTokens($source) + 256));
+        $timeoutSeconds = max(1, (int) config('billing.chat_timeout_seconds', 180));
+        $httpStartedAt = null;
         $billingRecord = null;
 
         try {
@@ -143,11 +145,12 @@ class MessageCreationService
             );
             $request = Http::withToken((string) $connection->api_key_encrypted)
                 ->acceptJson()
-                ->timeout(90);
+                ->timeout($timeoutSeconds);
             if ($connection->provider === ApiConnection::PROVIDER_MINIMAX && ($ca = MiniMaxMediaService::caBundle())) {
                 $request = $request->withOptions(['verify' => $ca]);
             }
 
+            $httpStartedAt = microtime(true);
             $response = $request->post(rtrim((string) $connection->base_url, '/').'/chat/completions', [
                 'model' => $model,
                 'messages' => $translationMessages,
@@ -216,18 +219,37 @@ class MessageCreationService
 
             return $creation;
         } catch (Throwable $e) {
+            $timedOut = $billingRecord && $httpStartedAt !== null && (
+                microtime(true) >= $httpStartedAt + $timeoutSeconds - 0.5
+                || preg_match('/cURL error 28|timed out|timeout/i', $e->getMessage())
+            );
+            $timeoutMessage = '模型请求超过 '.$timeoutSeconds.' 秒未完成，已中断（按输入 token + '.$this->billing->timeoutPenaltyPoints().' 积分计费）';
             if ($billingRecord) {
                 try {
-                    $this->billing->release($billingRecord->id, $e->getMessage(), 'failed');
+                    if ($timedOut) {
+                        $this->billing->settleTimeout($billingRecord->id, [
+                            'input_tokens' => $this->billing->estimateMessagesTokens($translationMessages),
+                            'cached_input_tokens' => 0,
+                            'cache_write_tokens' => 0,
+                            'output_tokens' => 0,
+                            'reasoning_tokens' => 0,
+                        ], $timeoutMessage);
+                    } else {
+                        $this->billing->release($billingRecord->id, $e->getMessage(), 'failed');
+                    }
                 } catch (Throwable $ignored) {
                 }
             }
+            $errorMessage = $timedOut ? $timeoutMessage : $e->getMessage();
             $creation->update([
                 'status' => 'failed',
-                'error' => mb_substr($e->getMessage(), 0, 1000),
+                'error' => mb_substr($errorMessage, 0, 1000),
                 'latency_ms' => (int) round((microtime(true) - $started) * 1000),
             ]);
 
+            if ($timedOut) {
+                throw new CreationException($timeoutMessage, 504);
+            }
             throw $e;
         }
     }

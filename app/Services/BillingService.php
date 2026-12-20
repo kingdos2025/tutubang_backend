@@ -273,7 +273,17 @@ class BillingService
             $inputEstimate,
             $maxOutputTokens,
         );
-        $holdPoints = max($this->pointStep(), $quote['rounded_points']);
+        // 超时兜底按「输入 token + 500 积分」计费，预授权至少覆盖该金额。
+        $inputOnlyQuote = $this->tokenQuote(
+            (float) $snapshot['input_price_usd'],
+            (float) $snapshot['cache_read_price_usd'],
+            (float) $snapshot['cache_write_price_usd'],
+            (float) $snapshot['output_price_usd'],
+            $inputEstimate,
+            0,
+        );
+        $timeoutFloor = $this->roundPoints($inputOnlyQuote['raw_points'] + $this->timeoutPenaltyPoints());
+        $holdPoints = max($this->pointStep(), $quote['rounded_points'], $timeoutFloor);
 
         return $this->createHold($user, $price, $holdPoints, $purpose, $requestKey, $context, $snapshot, [
             'usage_source' => 'estimated',
@@ -445,6 +455,47 @@ class BillingService
                 'unit_label' => $quote['unit_label'],
                 'raw_points' => $quote['raw_points'],
                 'error' => null,
+            ]);
+        });
+    }
+
+    public function timeoutPenaltyPoints(): int
+    {
+        return max(0, (int) config('billing.timeout_penalty_points', 500));
+    }
+
+    /**
+     * 对话模型请求超时中断结算：只收「输入 token 费用 + 固定 500 积分」，已生成的部分输出不计费。
+     * 输入 token 优先使用上游已返回的 input_tokens，否则由控制器传入保守估算值。
+     */
+    public function settleTimeout(int $recordId, array $usage, string $error): AiBillingRecord
+    {
+        return DB::transaction(function () use ($recordId, $usage, $error): AiBillingRecord {
+            $record = AiBillingRecord::whereKey($recordId)->lockForUpdate()->firstOrFail();
+            if ($record->status !== 'held') {
+                return $record;
+            }
+            $snapshot = is_array($record->pricing_snapshot) ? $record->pricing_snapshot : [];
+            $inputTokens = max(0, (int) ($usage['input_tokens'] ?? 0));
+            $cachedInput = max(0, (int) ($usage['cached_input_tokens'] ?? 0));
+            $cacheWrite = max(0, (int) ($usage['cache_write_tokens'] ?? 0));
+            $outputTokens = max(0, (int) ($usage['output_tokens'] ?? 0));
+            $reasoningTokens = max(0, (int) ($usage['reasoning_tokens'] ?? 0));
+
+            $inputQuote = $this->tokenQuoteFromSnapshot($snapshot, $inputTokens, 0, $cachedInput, $cacheWrite);
+            $rawPoints = $inputQuote['raw_points'] + $this->timeoutPenaltyPoints();
+            $roundedPoints = max($this->pointStep(), $this->roundPoints($rawPoints));
+
+            return $this->applySettlement($record, $roundedPoints, [
+                'usage_source' => 'timeout',
+                'input_tokens' => $inputTokens,
+                'cached_input_tokens' => $cachedInput,
+                'cache_write_tokens' => $cacheWrite,
+                'output_tokens' => $outputTokens,
+                'reasoning_tokens' => $reasoningTokens,
+                'total_tokens' => $inputTokens + $outputTokens,
+                'raw_points' => round($rawPoints, 6),
+                'error' => mb_substr($error, 0, 1000),
             ]);
         });
     }

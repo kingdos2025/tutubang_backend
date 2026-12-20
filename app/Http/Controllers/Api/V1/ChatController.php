@@ -799,6 +799,10 @@ class ChatController extends ApiController
     protected function relayUpstream(ChatSession $session, ApiConnection $connection, array $payload, ?AiBillingRecord $billing = null): void
     {
         $startedAt = microtime(true);
+        $timeoutSeconds = max(1, (int) config('billing.chat_timeout_seconds', 180));
+        $deadline = $startedAt + $timeoutSeconds;
+        $timedOut = false;
+        $body = null;
         $content = '';
         $reasoning = '';
         $usage = null;
@@ -816,7 +820,7 @@ class ChatController extends ApiController
         try {
             $response = Http::withToken((string) $connection->api_key_encrypted)
                 ->accept('text/event-stream')
-                ->timeout(180)
+                ->timeout($timeoutSeconds)
                 ->withOptions(['stream' => true])
                 ->post($url, $payload);
 
@@ -833,10 +837,22 @@ class ChatController extends ApiController
                         $cancelled = true;
                         break;
                     }
+                    if (microtime(true) >= $deadline) {
+                        $timedOut = true;
+                        break;
+                    }
                     try {
                         $chunk = $body->read(4096);
                     } catch (\Throwable $readError) {
-                        $error = substr($readError->getMessage(), 0, 300);
+                        if (microtime(true) >= $deadline - 0.5 || preg_match('/cURL error 28|timed out|timeout/i', $readError->getMessage())) {
+                            $timedOut = true;
+                        } else {
+                            $error = substr($readError->getMessage(), 0, 300);
+                        }
+                        break;
+                    }
+                    if (microtime(true) >= $deadline) {
+                        $timedOut = true;
                         break;
                     }
 
@@ -853,6 +869,10 @@ class ChatController extends ApiController
                         $buffer = substr($buffer, $pos + 1);
                         if (Cache::has($stopKey)) {
                             $cancelled = true;
+                            break;
+                        }
+                        if (microtime(true) >= $deadline) {
+                            $timedOut = true;
                             break;
                         }
                         if ($line === '' || ! str_starts_with($line, 'data:')) {
@@ -911,17 +931,31 @@ class ChatController extends ApiController
                             $finishReason = (string) $choice['finish_reason'];
                         }
                     }
-                    if ($cancelled) {
+                    if ($cancelled || $timedOut) {
                         break;
                     }
                 }
 
-                if (! $metaSent && $error === null && ! $cancelled) {
+                if (! $metaSent && $error === null && ! $cancelled && ! $timedOut) {
                     $this->sse(['type' => 'meta', 'model' => $payload['model']]);
                 }
             }
         } catch (\Throwable $e) {
-            $error = $error ?? substr($e->getMessage(), 0, 500);
+            if (microtime(true) >= $deadline - 0.5 || preg_match('/cURL error 28|timed out|timeout/i', $e->getMessage())) {
+                $timedOut = true;
+            } else {
+                $error = $error ?? substr($e->getMessage(), 0, 500);
+            }
+        }
+
+        if ($timedOut) {
+            $error = '模型请求超过 '.$timeoutSeconds.' 秒仍未完成，已中断（按输入 token + '.$billingService->timeoutPenaltyPoints().' 积分计费）';
+            if (is_object($body)) {
+                try {
+                    $body->close();
+                } catch (\Throwable $ignored) {
+                }
+            }
         }
 
         $latency = (int) round((microtime(true) - $startedAt) * 1000);
@@ -939,8 +973,25 @@ class ChatController extends ApiController
             ]);
             $this->updateSessionAfterReply($session);
             Cache::forget($stopKey);
-            $this->releaseBillingHold($billing, $error ?: '上游未返回内容', 'failed');
-            $this->sse(['type' => 'error', 'message' => $error, 'message_id' => $failed->id]);
+            $timedBilling = null;
+            if ($timedOut && $billing) {
+                try {
+                    $timedBilling = $this->settleTimedOutBilling($billing, $billingService, $payload, $usage, $content, $reasoning, (string) $error);
+                    if ($timedBilling->status === 'settled') {
+                        $failed->forceFill([
+                            'tokens' => (int) $timedBilling->total_tokens,
+                            'cost' => (float) $timedBilling->revenue_usd,
+                        ])->save();
+                        $this->addSessionBillingTotals($session, $timedBilling);
+                    }
+                } catch (\Throwable $billingError) {
+                    Log::error('AI chat timeout billing settle failed: '.$billingError->getMessage(), ['billing_id' => $billing->id]);
+                    $this->releaseBillingHold($billing, '超时计费结算失败: '.$billingError->getMessage(), 'failed');
+                }
+            } else {
+                $this->releaseBillingHold($billing, $error ?: '上游未返回内容', 'failed');
+            }
+            $this->sse(['type' => 'error', 'message' => $error, 'message_id' => $failed->id, 'timed_out' => $timedOut, 'billing' => $this->billingPayload($timedBilling)]);
 
             return;
         }
@@ -969,18 +1020,22 @@ class ChatController extends ApiController
         $billedRecord = null;
         if ($billing) {
             try {
-                $usageSource = 'upstream';
-                if (! $usage) {
-                    $usage = [
-                        'input_tokens' => $billingService->estimateMessagesTokens($payload['messages'] ?? []),
-                        'cached_input_tokens' => 0,
-                        'cache_write_tokens' => 0,
-                        'output_tokens' => $billingService->estimateTextTokens($content.($reasoning !== '' ? "\n".$reasoning : '')),
-                        'reasoning_tokens' => 0,
-                    ];
-                    $usageSource = 'estimated';
+                if ($timedOut) {
+                    $billedRecord = $this->settleTimedOutBilling($billing, $billingService, $payload, $usage, $content, $reasoning, (string) $error);
+                } else {
+                    $usageSource = 'upstream';
+                    if (! $usage) {
+                        $usage = [
+                            'input_tokens' => $billingService->estimateMessagesTokens($payload['messages'] ?? []),
+                            'cached_input_tokens' => 0,
+                            'cache_write_tokens' => 0,
+                            'output_tokens' => $billingService->estimateTextTokens($content.($reasoning !== '' ? "\n".$reasoning : '')),
+                            'reasoning_tokens' => 0,
+                        ];
+                        $usageSource = 'estimated';
+                    }
+                    $billedRecord = $billingService->settleToken($billing->id, $usage + ['usage_source' => $usageSource]);
                 }
-                $billedRecord = $billingService->settleToken($billing->id, $usage + ['usage_source' => $usageSource]);
                 if ($billedRecord->status === 'settled') {
                     $assistant->forceFill([
                         'tokens' => (int) $billedRecord->total_tokens,
@@ -993,15 +1048,7 @@ class ChatController extends ApiController
             }
         }
         $this->updateSessionAfterReply($session);
-        if ($billedRecord && $billedRecord->status === 'settled') {
-            $freshSession = ChatSession::find($session->id);
-            if ($freshSession) {
-                $freshSession->forceFill([
-                    'total_tokens' => (int) $freshSession->total_tokens + (int) $billedRecord->total_tokens,
-                    'total_cost' => (float) $freshSession->total_cost + (float) $billedRecord->revenue_usd,
-                ])->save();
-            }
-        }
+        $this->addSessionBillingTotals($session, $billedRecord);
         $this->broadcastMessage($session, $assistant);
         Cache::forget($stopKey);
 
@@ -1011,6 +1058,7 @@ class ChatController extends ApiController
                 'message' => $error,
                 'message_id' => $assistant->id,
                 'stopped' => true,
+                'timed_out' => $timedOut,
                 'billing' => $this->billingPayload($billedRecord),
             ]);
 
@@ -1022,8 +1070,48 @@ class ChatController extends ApiController
             'message_id' => $assistant->id,
             'finish_reason' => $finishReason,
             'stopped' => $cancelled,
+            'timed_out' => $timedOut,
             'billing' => $this->billingPayload($billedRecord),
         ]);
+    }
+
+    protected function settleTimedOutBilling(
+        AiBillingRecord $billing,
+        BillingService $billingService,
+        array $payload,
+        ?array $usage,
+        string $content,
+        string $reasoning,
+        string $error,
+    ): AiBillingRecord {
+        $inputTokens = $usage['input_tokens'] ?? $billingService->estimateMessagesTokens($payload['messages'] ?? []);
+        $cachedInput = $usage['cached_input_tokens'] ?? 0;
+        $cacheWrite = $usage['cache_write_tokens'] ?? 0;
+        $outputTokens = $usage['output_tokens'] ?? $billingService->estimateTextTokens($content.($reasoning !== '' ? "\n".$reasoning : ''));
+        $reasoningTokens = $usage['reasoning_tokens'] ?? 0;
+
+        return $billingService->settleTimeout($billing->id, [
+            'input_tokens' => (int) $inputTokens,
+            'cached_input_tokens' => (int) $cachedInput,
+            'cache_write_tokens' => (int) $cacheWrite,
+            'output_tokens' => (int) $outputTokens,
+            'reasoning_tokens' => (int) $reasoningTokens,
+        ], $error);
+    }
+
+    protected function addSessionBillingTotals(ChatSession $session, ?AiBillingRecord $record): void
+    {
+        if (! $record || $record->status !== 'settled') {
+            return;
+        }
+        $freshSession = ChatSession::find($session->id);
+        if (! $freshSession) {
+            return;
+        }
+        $freshSession->forceFill([
+            'total_tokens' => (int) $freshSession->total_tokens + (int) $record->total_tokens,
+            'total_cost' => (float) $freshSession->total_cost + (float) $record->revenue_usd,
+        ])->save();
     }
 
     protected function releaseBillingHold(?AiBillingRecord $billing, string $error, string $status = 'failed'): void
