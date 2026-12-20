@@ -738,18 +738,23 @@ class ChatController extends ApiController
 
     /**
      * 读取上游 OpenAI 兼容的 SSE（MiniMax /v1/chat/completions），逐 delta 转发；
-     * 只透传 content，reasoning_content 仅累计后落到数据库列，不发给前端展示。
+     * 只透传 content 与阶段状态：reasoning_content 仅累计后落到数据库列，
+     * 不向前端发送推理正文，只在等待响应 / 模型开始思考时发送 thinking 状态事件。
      */
     protected function relayUpstream(ChatSession $session, ApiConnection $connection, array $payload): void
     {
         $startedAt = microtime(true);
         $content = '';
         $reasoning = '';
+        $thinkingReasoningSent = false;
         $finishReason = null;
         $error = null;
         $cancelled = false;
         $stopKey = $this->stopKey($session);
         $url = rtrim($connection->base_url, '/').'/chat/completions';
+
+        // 立即告知客户端已收到请求、正在等待模型；即使上游首字前长时间思考也能刷新状态。
+        $this->sse(['type' => 'thinking', 'phase' => 'waiting', 'message' => 'AI 正在思考中…']);
 
         try {
             $response = Http::withToken((string) $connection->api_key_encrypted)
@@ -833,6 +838,11 @@ class ChatController extends ApiController
                         }
                         if (isset($delta['reasoning_content']) && is_string($delta['reasoning_content'])) {
                             $reasoning .= $delta['reasoning_content'];
+                        }
+                        if (! $thinkingReasoningSent && trim($reasoning) !== '') {
+                            // 思考模式：只发阶段标记，不暴露推理内容
+                            $thinkingReasoningSent = true;
+                            $this->sse(['type' => 'thinking', 'phase' => 'reasoning', 'message' => 'AI 正在思考中…']);
                         }
                         if (! empty($choice['finish_reason'])) {
                             $finishReason = (string) $choice['finish_reason'];
