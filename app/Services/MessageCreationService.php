@@ -119,7 +119,9 @@ class MessageCreationService
             ],
             ['role' => 'user', 'content' => $source],
         ];
-        $translationMaxTokens = max(1, min(4096, (int) config('billing.translation_max_output_tokens', 4096)));
+        // 按原文长度估算译文篇幅上限，避免短句翻译预授权过高；长文本仍有 4096 上限。
+        $translationCap = max(1, (int) config('billing.translation_max_output_tokens', 4096));
+        $translationMaxTokens = max(256, min($translationCap, $this->billing->estimateTextTokens($source) + 256));
         $billingRecord = null;
 
         try {
