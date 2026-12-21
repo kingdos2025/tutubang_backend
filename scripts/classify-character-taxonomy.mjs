@@ -42,7 +42,7 @@ const HELP = `角色卡平台分类批量脚本（AI 分析 / 并发 / 可复用
   --dry-run              只扫描线上卡片与待处理数量，不调用 AI、不写库
   --limit <N>            本次最多处理 N 张待分类卡片
   --only <关键词/ID>     只处理名称包含关键词或指定 ID 的卡片（逗号分隔）
-  --concurrency <N>      并发分析数量（默认 4，建议 2–8）
+  --concurrency <N>      并发分析数量（默认 3，建议 1–4，避免触发模型速率限制）
   --force                强制重新分析已分类卡片（覆盖原分类）
   --all                  包含非公开 / 草稿卡片（默认只处理已上线：published + public）
   --state <文件>         断点续跑状态文件，默认保存在用户目录 ~/.tutubang-character-taxonomy/
@@ -68,7 +68,7 @@ try {
       'dry-run': { type: 'boolean', default: false },
       limit: { type: 'string' },
       only: { type: 'string' },
-      concurrency: { type: 'string', default: '4' },
+      concurrency: { type: 'string', default: '3' },
       force: { type: 'boolean', default: false },
       all: { type: 'boolean', default: false },
       state: { type: 'string' },
@@ -91,7 +91,7 @@ const baseUrl = String(values['base-url'] || DEFAULT_BASE_URL).replace(/\/+$/, '
 const dryRun = Boolean(values['dry-run'])
 const force = Boolean(values.force)
 const includeAll = Boolean(values.all)
-const concurrency = Math.max(1, Math.min(16, Number.parseInt(values.concurrency || '4', 10) || 4))
+const concurrency = Math.max(1, Math.min(16, Number.parseInt(values.concurrency || '3', 10) || 3))
 const retries = Math.max(1, Math.min(8, Number.parseInt(values.retries || '3', 10) || 3))
 const limit = values.limit ? Math.max(1, Number.parseInt(values.limit, 10) || 0) : 0
 const onlyTerms = String(values.only || '')
@@ -126,9 +126,28 @@ function loadState() {
 function saveState(state) {
   fs.mkdirSync(path.dirname(stateFile), { recursive: true })
   state.updatedAt = nowIso()
+  const payload = JSON.stringify(state, null, 2)
   const tmp = `${stateFile}.${process.pid}.tmp`
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2))
-  fs.renameSync(tmp, stateFile)
+  fs.writeFileSync(tmp, payload)
+  // Windows 下杀毒 / 其它进程短暂占用时 rename 可能 EPERM：重试后直接覆盖写入，避免中断整个批次
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      fs.renameSync(tmp, stateFile)
+      return
+    } catch (error) {
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(error?.code) || attempt === 5) {
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)) throw error
+        break
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1))
+    }
+  }
+  fs.writeFileSync(stateFile, payload)
+  try {
+    fs.unlinkSync(tmp)
+  } catch {
+    /* 临时文件已被占用时忽略 */
+  }
 }
 
 class ApiError extends Error {
@@ -168,9 +187,12 @@ async function api(pathname, options = {}) {
       const retryable = response.status === 408 || response.status === 429 || response.status >= 500
       if (retryable && attempt < maxRetries) {
         const retryAfter = Number(response.headers.get('retry-after'))
+        const rateLimited = response.status === 429 || /速率|Token Plan|rate limit|2062/i.test(message)
         const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
           ? Math.min(60_000, retryAfter * 1000)
-          : Math.min(30_000, 1000 * 2 ** (attempt - 1) + Math.floor(Math.random() * 400))
+          : rateLimited
+            ? Math.min(65_000, 12_000 * attempt + Math.floor(Math.random() * 1500))
+            : Math.min(30_000, 1000 * 2 ** (attempt - 1) + Math.floor(Math.random() * 400))
         console.warn(`  ↻ ${label} HTTP ${response.status}，${waitMs}ms 后重试（${attempt}/${maxRetries}）：${message}`)
         await sleep(waitMs)
         lastError = error

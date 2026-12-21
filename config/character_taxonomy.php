@@ -106,10 +106,10 @@ return [
     ],
 
     'classification' => [
-        'timeout_seconds' => 90,
+        'timeout_seconds' => 150,
         'temperature' => 0.1,
-        // M3.1-Flash 为思考模型，max_tokens 同时约束思考 + 最终 JSON，过小会导致 content 为空
-        'max_tokens' => 1200,
+        // M3.1-Flash 为思考模型，max_tokens 同时约束思考 + 最终 JSON；预留足够思考预算避免 length
+        'max_tokens' => 4096,
         'description_chars' => 1800,
         'play_guide_chars' => 900,
         'first_mes_chars' => 700,
