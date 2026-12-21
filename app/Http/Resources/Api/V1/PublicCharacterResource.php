@@ -37,11 +37,19 @@ class PublicCharacterResource extends JsonResource
             'favorites_count' => $this->favorites_count,
             'grade' => $this->grade,
             'rating' => $this->rating,
+            'card_level' => $this->card_level,
+            'hot_score' => (int) ($this->hot_score ?? 0),
             'published_at' => optional($this->published_at)->toISOString(),
             'tags' => $this->whenLoaded('tags', fn () => $this->tags->map(fn ($tag) => [
                 'id' => $tag->id,
                 'name' => $tag->name,
                 'slug' => $tag->slug,
+            ])),
+            'taxonomy_terms' => $this->whenLoaded('taxonomyTerms', fn () => $this->taxonomyTerms->map(fn ($term) => [
+                'id' => $term->id,
+                'category' => $term->category,
+                'slug' => $term->slug,
+                'name' => $term->name,
             ])),
             'created_at' => optional($this->created_at)->toISOString(),
         ];

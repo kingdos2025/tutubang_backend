@@ -26,7 +26,7 @@ class PublicController extends ApiController
     /** 公开可见的角色：已发布 + 公开可见 */
     protected function publishedQuery()
     {
-        // 游客只能看到「平台全局」与「默认租户（香草 AI 平台）」下的已发布公开角色。
+        // 游客只能看到「平台全局」与「默认租户（药草88号）」下的已发布公开角色。
         // 租户 id 由自增决定，这里按 slug 动态取，避免写死 id。
         $tenantIds = Tenant::query()
             ->where('status', 'active')
@@ -42,7 +42,24 @@ class PublicController extends ApiController
                     $q->orWhereIn('tenant_id', $tenantIds);
                 }
             })
-            ->with(['tags', 'creator:id,name']);
+            ->with(['tags', 'taxonomyTerms', 'creator:id,name']);
+    }
+
+    /** @return string[] */
+    protected function csvInput(Request $request, string $key): array
+    {
+        $raw = $request->input($key);
+        if (is_string($raw)) {
+            $raw = preg_split('/\s*[,，]\s*/u', $raw) ?: [];
+        }
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(
+            array_map(fn ($value): string => strtolower(trim((string) $value)), $raw),
+            fn (string $value): bool => $value !== ''
+        )));
     }
 
     /**
@@ -58,13 +75,50 @@ class PublicController extends ApiController
             $query->whereHas('tags', fn ($q) => $q->where('name', 'like', '%'.$tag.'%'));
         }
 
+        // 平台分类筛选：按分类维度可多选（同维度 OR），不同维度之间 AND
+        foreach (['form', 'world', 'relationship', 'tone', 'mark'] as $category) {
+            $slugs = $this->csvInput($request, $category);
+            if ($slugs) {
+                $query->whereHas('taxonomyTerms', function ($related) use ($category, $slugs): void {
+                    $related->where('taxonomy_terms.category', $category)
+                        ->whereIn('taxonomy_terms.slug', $slugs);
+                });
+            }
+        }
+
+        // 通用多标签：taxonomy=urban,female_oriented 表示同时具备所选标签（AND）
+        $taxonomySlugs = $this->csvInput($request, 'taxonomy');
+        if ($taxonomySlugs) {
+            $taxonomySlugs = array_slice($taxonomySlugs, 0, 5);
+            $query->whereHas(
+                'taxonomyTerms',
+                fn ($related) => $related->whereIn('taxonomy_terms.slug', $taxonomySlugs),
+                '=',
+                count($taxonomySlugs)
+            );
+        }
+
+        if ($request->filled('card_level')) {
+            $levels = array_values(array_intersect(
+                array_map('strtoupper', $this->csvInput($request, 'card_level')),
+                ['V1', 'V2', 'V3']
+            ));
+            if ($levels) {
+                $query->whereIn('card_level', $levels);
+            }
+        }
+
         if ($request->filled('search')) {
             $keyword = '%'.$request->string('search')->toString().'%';
             $query->where(function ($q) use ($keyword): void {
                 $q->where('name', 'like', $keyword)
                     ->orWhere('play_guide', 'like', $keyword)
                     ->orWhere('tags_raw', 'like', $keyword)
-                    ->orWhereHas('tags', fn ($related) => $related->where('name', 'like', $keyword));
+                    ->orWhereHas('tags', fn ($related) => $related->where('name', 'like', $keyword))
+                    ->orWhereHas('taxonomyTerms', function ($related) use ($keyword): void {
+                        $related->where('taxonomy_terms.name', 'like', $keyword)
+                            ->orWhere('taxonomy_terms.slug', 'like', $keyword);
+                    });
             });
         }
 
@@ -78,8 +132,9 @@ class PublicController extends ApiController
 
         $sort = $request->string('sort', 'id')->toString();
         $direction = $request->string('direction', 'desc')->toString() === 'asc' ? 'asc' : 'desc';
-        if ($sort === 'hot') {
-            $query->orderByRaw('(COALESCE(likes_count, 0) + COALESCE(chats_count, 0) + COALESCE(favorites_count, 0)) '.$direction);
+        if ($sort === 'hot' || $sort === 'popular') {
+            // 生成列 hot_score = likes_count + chats_count + favorites_count，可直接走复合索引
+            $query->orderBy('hot_score', $direction);
             $query->orderBy('id', $direction);
         } elseif ($sort === 'latest') {
             $query->orderByRaw('COALESCE(published_at, created_at) '.$direction);

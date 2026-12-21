@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\Admin\MediaUploadController as AdminMediaUploadC
 use App\Http\Controllers\Api\V1\Admin\BillingRecordController as AdminBillingRecordController;
 use App\Http\Controllers\Api\V1\AchievementController;
 use App\Http\Controllers\Api\V1\Admin\ChatController as AdminChatController;
+use App\Http\Controllers\Api\V1\Admin\CharacterTaxonomyController as AdminCharacterTaxonomyController;
 use App\Http\Controllers\Api\V1\AdminAuditLogController;
 use App\Http\Controllers\Api\V1\AdminTaskController;
 use App\Http\Controllers\Api\V1\ApiConnectionController;
@@ -26,6 +27,7 @@ use App\Http\Controllers\Api\V1\PromptTemplateController;
 use App\Http\Controllers\Api\V1\PublicController;
 use App\Http\Controllers\Api\V1\TagController;
 use App\Http\Controllers\Api\V1\TaskController;
+use App\Http\Controllers\Api\V1\TaxonomyController;
 use App\Http\Controllers\Api\V1\WalletController;
 use App\Http\Controllers\Api\V1\WorldBookController;
 use Illuminate\Http\Request;
@@ -66,6 +68,7 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
         Route::get('characters', [PublicController::class, 'characters']);
         Route::get('characters/{id}', [PublicController::class, 'character']);
         Route::get('tags', [PublicController::class, 'tags']);
+        Route::get('taxonomy', [TaxonomyController::class, 'index']);
     });
 
     Route::middleware(['auth:sanctum', 'active'])->group(function () use ($deployKeyValid): void {
@@ -196,6 +199,9 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
             Route::apiResource('payment-channels', PaymentChannelController::class);
             Route::get('tags', [TagController::class, 'index']);
             Route::apiResource('tags', TagController::class)->except(['index']);
+            Route::get('taxonomy/terms', [AdminCharacterTaxonomyController::class, 'terms']);
+            Route::put('characters/{character}/taxonomy', [AdminCharacterTaxonomyController::class, 'update']);
+            Route::post('characters/{character}/classify-taxonomy', [AdminCharacterTaxonomyController::class, 'classify']);
             Route::apiResource('admin-tasks', AdminTaskController::class);
             Route::apiResource('users', AdminUserController::class)->only(['index', 'show', 'update', 'destroy']);
             Route::get('wallet-transactions', [AdminWalletTransactionController::class, 'index']);
