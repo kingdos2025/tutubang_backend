@@ -94,6 +94,7 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
         Route::post('chats/{chat}/messages', [ChatController::class, 'send']);
         Route::post('chats/{chat}/messages/{message}/translate', [MessageCreationController::class, 'translate']);
         Route::post('chats/{chat}/messages/{message}/image', [MessageCreationController::class, 'generateImage']);
+        Route::post('chats/{chat}/messages/{message}/image/prompt', [MessageCreationController::class, 'compileImagePrompt']);
         Route::post('chats/{chat}/messages/{message}/voice', [MessageCreationController::class, 'generateVoice']);
         Route::post('chats/{chat}/regenerate', [ChatController::class, 'regenerate']);
         Route::delete('chats/{chat}/messages/last', [ChatController::class, 'withdrawLast']);

@@ -79,6 +79,7 @@ class CharacterResource extends JsonResource
             // 角色卡提示词 / 创作字段仅返回给管理员和角色作者本人，普通用户端不下发。
             $data = array_merge($data, [
                 'description' => $this->description,
+                'image_appearance' => $this->image_appearance,
                 'creator_notes' => $this->creator_notes,
                 'personality' => $this->personality,
                 'scenario' => $this->scenario,

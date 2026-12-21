@@ -17,6 +17,7 @@ return [
     'max_output_tokens' => 4096,
     'default_max_output_tokens' => 1024,
     'translation_max_output_tokens' => 4096,
+    'image_prompt_max_tokens' => 1400,
 
     // 对话模型请求总时限（秒）；超时中断按输入 token + 500 积分计费。
     'chat_timeout_seconds' => 180,

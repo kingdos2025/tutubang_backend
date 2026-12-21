@@ -81,3 +81,15 @@
 
 - MiniMax 国际站定价概览（USD）：<https://platform.minimax.io/docs/pricing/overview>
 - MiniMax 国内站按量计费 / 定价概览（CNY 及 TTS 字符计量规则）：<https://platform.minimax.cn/docs/pricing/overview>、<https://platform.minimax.cn/docs/guides/pricing-paygo>
+
+## 生图提示词编译层（2026-12-22）
+
+- 新增角色字段 `characters.image_appearance`（longText nullable），后台角色卡与作者工作室可编辑；仅作者/管理员可见，不下发普通用户端。提示词编译时优先使用该外观锚点，留空回退角色 `description` + `personality`。
+- `POST /chats/{chat}/messages/{message}/image/prompt`：读取目标助手回复、最近 6 条对话、角色外观锚点、画风预设与用户补充要求，调用当前对话模型输出严格 JSON（英文 `prompt` / 英文 `negative` / 中文 `summary`）。
+- 画风预设：自动匹配、日系动画插画、电影感概念艺术、写实摄影、水彩插画、中国水墨、精致插画。
+- 编译调用按普通对话 token 计费（`ai_billing_records.purpose=image_prompt`，同样支持金币优先 FEFO → 钻石、预授权/结算、3 分钟超时兜底）；生图本身仍按张单独计费。
+- `POST /chats/{chat}/messages/{message}/image` 新增 `negative_prompt`、`prompt_compiled`、`style` 参数：
+  - 显式传入 `prompt`（例如编辑后的编译结果）时直接生图；`prompt_optimizer` 对编译结果默认关闭，避免二次改写。
+  - 未传 `prompt`（自动配图 / 旧客户端 / 重新生成缺少旧 prompt）时自动调用提示词编译层，再按编译结果生图。
+  - 负面提示词与正向提示词保存在 `message_creations.params` / `result`；调用上游生图时在 prompt 末尾追加 `Avoid: <negative>`。
+- 用户端手动“生成图片”打开提示词编译弹窗：展示编译结果、消耗点数与编译模型，可切换画风/填写补充要求重新编译、编辑正向和负面提示词、选择画幅后再生成；每次重新编译均独立按 token 扣费。

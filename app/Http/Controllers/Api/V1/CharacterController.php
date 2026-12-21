@@ -53,6 +53,7 @@ class CharacterController extends CrudController
             'slug' => 'nullable|string|max:191',
             'description' => 'nullable|string',
             'play_guide' => 'nullable|string',
+            'image_appearance' => 'nullable|string',
             'creator_notes' => 'nullable|string',
             'personality' => 'nullable|string',
             'scenario' => 'nullable|string',

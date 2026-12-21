@@ -57,12 +57,41 @@ class MessageCreationController extends ApiController
             'aspect_ratio' => ['nullable', 'string', Rule::in(MiniMaxMediaService::ASPECT_RATIOS)],
             'n' => ['nullable', 'integer', 'min:1', 'max:4'],
             'prompt_optimizer' => ['nullable', 'boolean'],
+            'negative_prompt' => ['nullable', 'string', 'max:1000'],
+            'prompt_compiled' => ['nullable', 'boolean'],
+            'style' => ['nullable', 'string', Rule::in(array_keys(MessageCreationService::IMAGE_PROMPT_STYLES))],
         ]);
 
         return $this->run(
             fn () => $this->creations->generateImage($session, $source, $data, $this->tenantId()),
             '图片已生成',
         );
+    }
+
+    /** 生图提示词编译：读取角色回复 + 上下文 + 角色外观设定，单独调用文本模型产出提示词（独立 token 计费）。 */
+    public function compileImagePrompt(int $chat, int $message, Request $request): JsonResponse
+    {
+        $session = $this->session($chat);
+        $source = $this->assistantMessage($session, $message);
+        $data = $request->validate([
+            'style' => ['nullable', 'string', Rule::in(array_keys(MessageCreationService::IMAGE_PROMPT_STYLES))],
+            'hint' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        try {
+            return $this->success(
+                $this->creations->compileImagePrompt($session, $source, $data, $this->tenantId()),
+                '生图提示词已编译',
+            );
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (BillingException $e) {
+            return $this->fail($e->getMessage(), $e->status);
+        } catch (CreationException $e) {
+            return $this->fail($e->getMessage(), $e->status);
+        } catch (Throwable $e) {
+            return $this->fail(mb_substr($e->getMessage(), 0, 1000), 502);
+        }
     }
 
     public function generateVoice(int $chat, int $message, Request $request): JsonResponse
