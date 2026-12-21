@@ -240,6 +240,15 @@ class CharacterTaxonomyService
         if (is_array($text)) {
             $text = collect($text)->map(fn ($part): string => is_array($part) ? (string) ($part['text'] ?? '') : (string) $part)->implode('');
         }
+        if (! is_string($text) || trim($text) === '') {
+            $choice = $json['choices'][0] ?? [];
+            $finishReason = (string) ($choice['finish_reason'] ?? 'unknown');
+            $completionTokens = $json['usage']['completion_tokens'] ?? ($json['usage']['output_tokens'] ?? '?');
+            $reasoningChars = mb_strlen((string) ($choice['message']['reasoning_content'] ?? ''));
+            throw new RuntimeException(
+                '分类模型没有返回内容（finish_reason='.$finishReason.'，completion_tokens='.$completionTokens.'，reasoning_chars='.$reasoningChars.'）'
+            );
+        }
 
         $parsed = $this->parseClassificationText($text);
         $allSlugs = array_values(array_unique(array_merge([$parsed['form']], $parsed['secondary'])));
