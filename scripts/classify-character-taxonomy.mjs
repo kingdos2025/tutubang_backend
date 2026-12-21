@@ -1,19 +1,16 @@
 #!/usr/bin/env node
 /**
- * 给线上已发布角色卡批量补充「平台分类」（AI 分析 + 并发 + 断点续跑）。
+ * 线上角色卡批量 AI 处理脚本：平台分类 + 游玩攻略生成（并发 / 可复用 / 断点续跑）。
  *
- * 分类规则与词表在 config/character_taxonomy.php；推理由后端已启用的 chat 模型连接执行，
- * 脚本只负责拉取线上角色卡、并发调度、失败重试与进度记录，不在本地保存模型 API Key。
+ * 分类规则与词表在 config/character_taxonomy.php；攻略规则在 config/character_play_guide.php；
+ * 两次模型调用都在后端完成，复用线上已启用的 chat 模型连接，本地脚本不保存模型 API Key。
  *
- * 用法（PowerShell）：
- *   $env:CHARACTER_CLASSIFY_EMAIL = 'admin@example.com'
- *   $env:CHARACTER_CLASSIFY_PASSWORD = 'your-password'
+ * 默认扫描线上已上线角色卡，补齐缺失的「平台分类」和「游玩攻略」（play_guide）：
  *   node scripts/classify-character-taxonomy.mjs --dry-run
- *   node scripts/classify-character-taxonomy.mjs --limit 3 --concurrency 2
- *   node scripts/classify-character-taxonomy.mjs --concurrency 4
+ *   node scripts/classify-character-taxonomy.mjs --tasks guide --limit 2 --concurrency 1
+ *   node scripts/classify-character-taxonomy.mjs --concurrency 3
  *
- * 默认只处理 status=published 且 visibility=public 的已上线卡片；
- * 已分类卡片自动跳过，失败卡片重跑时自动重试，--force 可强制重新分析全部。
+ * 已分类 / 已有攻略的卡片默认跳过；失败卡片重跑自动重试；--force 可强制重新生成。
  */
 
 import fs from 'node:fs'
@@ -26,7 +23,7 @@ const DEFAULT_BASE_URL =
   process.env.CHARACTER_CLASSIFY_BASE_URL ||
   'https://able-lightslategray-grasshopper-79.hostingersite.com/api/v1'
 
-const HELP = `角色卡平台分类批量脚本（AI 分析 / 并发 / 可复用 / 断点续跑）
+const HELP = `角色卡批量 AI 处理脚本：平台分类 + 游玩攻略（并发 / 可复用 / 断点续跑）
 
 用法：
   node scripts/classify-character-taxonomy.mjs [选项]
@@ -39,11 +36,13 @@ const HELP = `角色卡平台分类批量脚本（AI 分析 / 并发 / 可复用
 
 选项：
   --base-url <URL>       后端 API 根地址（默认线上 /api/v1）
+  --tasks <任务>         all（默认：分类 + 攻略）/ taxonomy（仅分类）/ guide（仅生成攻略）
   --dry-run              只扫描线上卡片与待处理数量，不调用 AI、不写库
-  --limit <N>            本次最多处理 N 张待分类卡片
+  --limit <N>            本次每个任务最多处理 N 张卡片
   --only <关键词/ID>     只处理名称包含关键词或指定 ID 的卡片（逗号分隔）
   --concurrency <N>      并发分析数量（默认 3，建议 1–4，避免触发模型速率限制）
-  --force                强制重新分析已分类卡片（覆盖原分类）
+  --force                强制重新处理分类与攻略（覆盖已有内容）
+  --force-guide          只强制重新生成已有游玩攻略
   --all                  包含非公开 / 草稿卡片（默认只处理已上线：published + public）
   --state <文件>         断点续跑状态文件，默认保存在用户目录 ~/.tutubang-character-taxonomy/
   --retries <N>          单张失败重试次数（默认 3）
@@ -51,9 +50,10 @@ const HELP = `角色卡平台分类批量脚本（AI 分析 / 并发 / 可复用
 
 示例：
   node scripts/classify-character-taxonomy.mjs --dry-run
-  node scripts/classify-character-taxonomy.mjs --limit 2 --concurrency 1
-  node scripts/classify-character-taxonomy.mjs --concurrency 4
-  node scripts/classify-character-taxonomy.mjs --force --limit 20
+  node scripts/classify-character-taxonomy.mjs --tasks guide --limit 2 --concurrency 1
+  node scripts/classify-character-taxonomy.mjs --tasks guide --concurrency 3
+  node scripts/classify-character-taxonomy.mjs --concurrency 3
+  node scripts/classify-character-taxonomy.mjs --force-guide --only 766 --tasks guide
 `
 
 let cli
@@ -68,8 +68,10 @@ try {
       'dry-run': { type: 'boolean', default: false },
       limit: { type: 'string' },
       only: { type: 'string' },
+      tasks: { type: 'string', default: 'all' },
       concurrency: { type: 'string', default: '3' },
       force: { type: 'boolean', default: false },
+      'force-guide': { type: 'boolean', default: false },
       all: { type: 'boolean', default: false },
       state: { type: 'string' },
       retries: { type: 'string', default: '3' },
@@ -90,6 +92,7 @@ if (values.help) {
 const baseUrl = String(values['base-url'] || DEFAULT_BASE_URL).replace(/\/+$/, '')
 const dryRun = Boolean(values['dry-run'])
 const force = Boolean(values.force)
+const forceGuide = Boolean(values.force || values['force-guide'])
 const includeAll = Boolean(values.all)
 const concurrency = Math.max(1, Math.min(16, Number.parseInt(values.concurrency || '3', 10) || 3))
 const retries = Math.max(1, Math.min(8, Number.parseInt(values.retries || '3', 10) || 3))
@@ -98,6 +101,14 @@ const onlyTerms = String(values.only || '')
   .split(/[,，]/)
   .map((item) => item.trim().toLowerCase())
   .filter(Boolean)
+const tasksInput = String(values.tasks || 'all').toLowerCase()
+const taskTokens = tasksInput.split(/[,，\s]+/).map((item) => item.trim()).filter(Boolean)
+const wantTaxonomy = taskTokens.some((item) => ['all', 'both', 'taxonomy', 'classify', 'class'].includes(item))
+const wantGuide = taskTokens.some((item) => ['all', 'both', 'guide', 'guides', 'play-guide', 'play_guide'].includes(item))
+if (!wantTaxonomy && !wantGuide) {
+  console.error(`未知 --tasks 值：${values.tasks}\n\n${HELP}`)
+  process.exit(2)
+}
 const scopeTag = includeAll ? 'all' : 'online'
 const stateHash = crypto
   .createHash('sha1')
@@ -112,7 +123,7 @@ const nowIso = () => new Date().toISOString()
 
 function loadState() {
   try {
-    if (!fs.existsSync(stateFile)) return { version: 1, baseUrl, scope: scopeTag, items: {} }
+    if (!fs.existsSync(stateFile)) return { version: 2, baseUrl, scope: scopeTag, items: {} }
     const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
     if (!parsed || typeof parsed !== 'object' || !parsed.items) throw new Error('状态文件格式不正确')
     return parsed
@@ -288,6 +299,10 @@ function isClassified(card) {
   )
 }
 
+function hasGuide(card) {
+  return typeof card?.play_guide === 'string' && card.play_guide.trim() !== ''
+}
+
 function termSlugsOf(card) {
   return (Array.isArray(card.taxonomy_terms) ? card.taxonomy_terms : []).map((term) => term.slug).filter(Boolean)
 }
@@ -315,138 +330,243 @@ async function runPool(items, limitCount, worker) {
   })
 }
 
-async function main() {
-  console.log(`后端 API：${baseUrl}`)
-  console.log(`处理范围：${includeAll ? '全部角色卡' : '已上线角色卡（published + public）'}`)
-  console.log(`状态文件：${stateFile}`)
-  const token = await login()
-  const characters = await fetchAllCharacters(token)
-  console.log(`读取角色卡 ${characters.length} 张`)
-
-  const matched = characters.filter(matchesOnly)
-  const alreadyClassified = matched.filter(isClassified)
-  const pending = matched.filter((card) => force || !isClassified(card))
-  const targeted = limit ? pending.slice(0, limit) : pending
-  const levelCounts = characters.reduce((acc, card) => {
-    const key = card.card_level || '未分级'
+function countBy(items, keyFn) {
+  return items.reduce((acc, item) => {
+    const key = keyFn(item)
     acc[key] = (acc[key] || 0) + 1
     return acc
   }, {})
-  const statusCounts = characters.reduce((acc, card) => {
-    const key = card.taxonomy_status || 'pending'
-    acc[key] = (acc[key] || 0) + 1
-    return acc
-  }, {})
+}
 
-  console.log(
-    `范围匹配 ${matched.length} 张：已分类 ${alreadyClassified.length} 张，本次待处理 ${targeted.length} 张` +
-      `${force ? '（--force 重新分析）' : ''}`,
-  )
-  console.log(`卡结构分级：${Object.entries(levelCounts).map(([key, count]) => `${key}=${count}`).join('，') || '—'}`)
-  console.log(`分类状态：${Object.entries(statusCounts).map(([key, count]) => `${key}=${count}`).join('，') || '—'}`)
+function formatCounts(counts, fallback = '—') {
+  const entries = Object.entries(counts)
+  return entries.length ? entries.map(([key, count]) => `${key}=${count}`).join('，') : fallback
+}
 
-  if (dryRun) {
-    console.log('\n前 8 张待分类示例：')
-    for (const card of targeted.slice(0, 8)) {
-      console.log(`  - #${card.id} ${card.name}（${card.card_level || '未分级'}，${card.taxonomy_status || 'pending'}）`)
-    }
-    console.log('\n这是 --dry-run，未调用 AI、未写库。')
-    return
-  }
+function taskStateItem(state, card) {
+  const id = String(card.id)
+  if (!state.items[id] || typeof state.items[id] !== 'object') state.items[id] = {}
+  state.items[id].name = card.name || state.items[id].name || ''
+  return state.items[id]
+}
 
-  if (!targeted.length) {
-    console.log('\n没有待处理的角色卡。')
-    return
-  }
-
-  const state = loadState()
-  const stats = { ok: 0, reused: 0, failed: 0 }
-  const failures = []
-  const startedAt = Date.now()
+async function runTaskQueue({ kind, target, token, state, stats, failures, startedAt }) {
+  const isGuide = kind === 'guide'
+  const labelText = isGuide ? '攻略' : '分类'
   let processed = 0
 
   const worker = async (card) => {
     const seq = ++processed
     const label = `#${card.id} ${card.name || ''}`.trim()
-    const previous = state.items[String(card.id)] || {}
+    const item = taskStateItem(state, card)
+    const previous = item[kind] || {}
     try {
-      const result = await api(`/admin/characters/${card.id}/classify-taxonomy`, {
-        method: 'POST',
-        token,
-        body: { force },
-        retries,
-        timeout: 120_000,
-        label: `分类 ${label}`,
-      })
+      const result = isGuide
+        ? await api(`/admin/characters/${card.id}/generate-play-guide`, {
+            method: 'POST',
+            token,
+            body: { force: forceGuide },
+            retries,
+            timeout: 240_000,
+            label: `攻略 ${label}`,
+          })
+        : await api(`/admin/characters/${card.id}/classify-taxonomy`, {
+            method: 'POST',
+            token,
+            body: { force },
+            retries,
+            timeout: 120_000,
+            label: `分类 ${label}`,
+          })
       const data = result?.data || {}
       const character = data.character || {}
-      const slugs = Array.isArray(data.term_slugs) ? data.term_slugs : termSlugsOf(character)
-      const terms = Array.isArray(character.taxonomy_terms)
-        ? character.taxonomy_terms.map((term) => ({
-            category: term.category,
-            slug: term.slug,
-            name: term.name,
-          }))
-        : []
-      state.items[String(card.id)] = {
-        status: 'done',
-        name: character.name || card.name,
-        card_level: character.card_level || card.card_level || null,
-        taxonomy_status: character.taxonomy_status || 'classified',
-        term_slugs: slugs,
-        terms,
-        confidence: data.confidence ?? null,
-        model: data.model || previous.model || null,
-        reused: Boolean(data.reused),
-        attempts: (previous.attempts || 0) + 1,
-        updatedAt: nowIso(),
-        lastError: null,
+      const reused = Boolean(data.reused)
+      if (isGuide) {
+        const chars = Number(data.play_guide_chars ?? (character.play_guide ? character.play_guide.length : 0))
+        item.guide = {
+          status: 'done',
+          play_guide_status: character.play_guide_status || 'ready',
+          model: data.model || previous.model || null,
+          version: character.play_guide_version || null,
+          play_guide_chars: chars,
+          reused,
+          attempts: (previous.attempts || 0) + 1,
+          updatedAt: nowIso(),
+          lastError: null,
+        }
+        saveState(state)
+        if (reused) stats.reused += 1
+        else stats.ok += 1
+        const elapsed = ((Date.now() - startedAt) / 1000).toFixed(0)
+        console.log(
+          `[攻略 ${seq}/${target.length}] ✓ #${card.id} ${character.name || card.name} → ${chars} 字${reused ? '（已有攻略，复用）' : ''}（${elapsed}s）`,
+        )
+      } else {
+        const slugs = Array.isArray(data.term_slugs) ? data.term_slugs : termSlugsOf(character)
+        const terms = Array.isArray(character.taxonomy_terms)
+          ? character.taxonomy_terms.map((term) => ({
+              category: term.category,
+              slug: term.slug,
+              name: term.name,
+            }))
+          : []
+        item.card_level = character.card_level || card.card_level || null
+        item.taxonomy = {
+          status: 'done',
+          taxonomy_status: character.taxonomy_status || 'classified',
+          term_slugs: slugs,
+          terms,
+          confidence: data.confidence ?? null,
+          model: data.model || previous.model || null,
+          reused,
+          attempts: (previous.attempts || 0) + 1,
+          updatedAt: nowIso(),
+          lastError: null,
+        }
+        saveState(state)
+        if (reused) stats.reused += 1
+        else stats.ok += 1
+        const elapsed = ((Date.now() - startedAt) / 1000).toFixed(0)
+        console.log(
+          `[分类 ${seq}/${target.length}] ✓ #${card.id} ${character.name || card.name} → ${character.card_level || card.card_level || '—'}｜${slugs.join(', ')}（${elapsed}s）`,
+        )
       }
-      saveState(state)
-      if (data.reused) stats.reused += 1
-      else stats.ok += 1
-      const elapsed = ((Date.now() - startedAt) / 1000).toFixed(0)
-      console.log(
-        `[${seq}/${targeted.length}] ✓ #${card.id} ${character.name || card.name} → ${character.card_level || card.card_level || '—'}｜${slugs.join(', ')}（${elapsed}s）`,
-      )
     } catch (error) {
       const message = error?.message || String(error)
-      state.items[String(card.id)] = {
+      item[kind] = {
         ...previous,
         status: 'failed',
-        name: card.name || previous.name || '',
-        card_level: card.card_level || previous.card_level || null,
         attempts: (previous.attempts || 0) + 1,
         lastError: message,
         updatedAt: nowIso(),
       }
       saveState(state)
       stats.failed += 1
-      failures.push({ id: card.id, name: card.name || '', error: message })
-      console.error(`[${seq}/${targeted.length}] ✗ #${card.id} ${card.name || ''}：${message}`)
+      failures.push({ task: labelText, id: card.id, name: card.name || '', error: message })
+      console.error(`[${labelText} ${seq}/${target.length}] ✗ #${card.id} ${card.name || ''}：${message}`)
     }
   }
 
-  console.log(`\n开始并发分类：${targeted.length} 张，并发 ${concurrency}，单张最多重试 ${retries} 次\n`)
-  await runPool(targeted, concurrency, worker)
+  console.log(`\n开始并发${labelText === '攻略' ? '生成游玩攻略' : '平台分类'}：${target.length} 张，并发 ${concurrency}，单张最多重试 ${retries} 次\n`)
+  await runPool(target, concurrency, worker)
+}
+
+async function main() {
+  console.log(`后端 API：${baseUrl}`)
+  console.log(`处理范围：${includeAll ? '全部角色卡' : '已上线角色卡（published + public）'}`)
+  console.log(`任务：${[wantTaxonomy ? '平台分类' : null, wantGuide ? '游玩攻略' : null].filter(Boolean).join(' + ')}`)
+  console.log(`状态文件：${stateFile}`)
+  const token = await login()
+  const characters = await fetchAllCharacters(token)
+  console.log(`读取角色卡 ${characters.length} 张`)
+
+  const matched = characters.filter(matchesOnly)
+  const taxonomyPending = matched.filter((card) => force || !isClassified(card))
+  const guidePending = matched.filter((card) => forceGuide || !hasGuide(card) || card.play_guide_status === 'failed')
+  const taxonomyTarget = wantTaxonomy ? (limit ? taxonomyPending.slice(0, limit) : taxonomyPending) : []
+  const guideTarget = wantGuide ? (limit ? guidePending.slice(0, limit) : guidePending) : []
+
+  console.log(
+    `范围匹配 ${matched.length} 张：分类待处理 ${taxonomyPending.length} 张，攻略待生成 ${guidePending.length} 张` +
+      `${force ? '（--force 强制重跑）' : forceGuide ? '（--force-guide 强制重写攻略）' : ''}`,
+  )
+  console.log(`卡结构分级：${formatCounts(countBy(characters, (card) => card.card_level || '未分级'))}`)
+  console.log(`分类状态：${formatCounts(countBy(characters, (card) => card.taxonomy_status || 'pending'))}`)
+  console.log(
+    `攻略状态：${formatCounts(countBy(characters, (card) => card.play_guide_status || (hasGuide(card) ? 'pending' : 'missing')))}`,
+  )
+
+  if (dryRun) {
+    if (wantTaxonomy) {
+      console.log(`\n分类本次待处理 ${taxonomyTarget.length} 张，前 8 张示例：`)
+      for (const card of taxonomyTarget.slice(0, 8)) {
+        console.log(`  - #${card.id} ${card.name}（${card.card_level || '未分级'}，${card.taxonomy_status || 'pending'}）`)
+      }
+    }
+    if (wantGuide) {
+      console.log(`\n攻略本次待生成 ${guideTarget.length} 张，前 8 张示例：`)
+      for (const card of guideTarget.slice(0, 8)) {
+        console.log(`  - #${card.id} ${card.name}（${card.card_level || '未分级'}，${card.play_guide_status || 'pending'}）`)
+      }
+    }
+    console.log('\n这是 --dry-run，未调用 AI、未写库。')
+    return
+  }
+
+  if (!taxonomyTarget.length && !guideTarget.length) {
+    console.log('\n没有待处理的角色卡。')
+    return
+  }
+
+  const state = loadState()
+  state.version = 2
+  const stats = {
+    taxonomy: { ok: 0, reused: 0, failed: 0 },
+    guide: { ok: 0, reused: 0, failed: 0 },
+  }
+  const failures = []
+  const startedAt = Date.now()
+
+  if (taxonomyTarget.length) {
+    await runTaskQueue({
+      kind: 'taxonomy',
+      target: taxonomyTarget,
+      token,
+      state,
+      stats: stats.taxonomy,
+      failures,
+      startedAt,
+    })
+  }
+  if (guideTarget.length) {
+    await runTaskQueue({
+      kind: 'guide',
+      target: guideTarget,
+      token,
+      state,
+      stats: stats.guide,
+      failures,
+      startedAt,
+    })
+  }
 
   state.lastRun = {
     at: nowIso(),
     scope: scopeTag,
+    tasks: [wantTaxonomy ? 'taxonomy' : null, wantGuide ? 'guide' : null].filter(Boolean),
     force,
-    total: targeted.length,
-    stats: { ...stats },
+    forceGuide,
+    counts: {
+      taxonomy: taxonomyTarget.length,
+      guide: guideTarget.length,
+    },
+    stats: { taxonomy: { ...stats.taxonomy }, guide: { ...stats.guide } },
     failures: failures.length,
   }
   saveState(state)
 
   const minutes = ((Date.now() - startedAt) / 60_000).toFixed(1)
-  console.log('\n========== 角色卡分类结果 ==========')
-  console.log(`成功分类 ${stats.ok} 张，复用已有 ${stats.reused} 张，失败 ${stats.failed} 张，耗时 ${minutes} 分钟`)
-  console.log(`状态文件：${stateFile}`)
+  console.log('\n========== 角色卡批量处理结果 ==========')
+  if (taxonomyTarget.length) {
+    console.log(
+      `平台分类：成功 ${stats.taxonomy.ok} 张，复用已有 ${stats.taxonomy.reused} 张，失败 ${stats.taxonomy.failed} 张`,
+    )
+  } else if (wantTaxonomy) {
+    console.log('平台分类：无待处理卡片')
+  }
+  if (guideTarget.length) {
+    console.log(
+      `游玩攻略：生成 ${stats.guide.ok} 张，复用已有 ${stats.guide.reused} 张，失败 ${stats.guide.failed} 张`,
+    )
+  } else if (wantGuide) {
+    console.log('游玩攻略：无待生成卡片')
+  }
+  console.log(`耗时 ${minutes} 分钟；状态文件：${stateFile}`)
   if (failures.length) {
-    console.log('\n失败列表（修正后重新运行同一命令会只重试未分类 / 失败卡片）：')
-    for (const item of failures.slice(0, 50)) console.log(`  - #${item.id} ${item.name}：${item.error}`)
+    console.log('\n失败列表（修正后重新运行同一命令会只重试未处理 / 失败卡片）：')
+    for (const item of failures.slice(0, 50)) {
+      console.log(`  - [${item.task}] #${item.id} ${item.name}：${item.error}`)
+    }
     if (failures.length > 50) console.log(`  ... 另有 ${failures.length - 50} 张`)
     process.exitCode = 1
   }

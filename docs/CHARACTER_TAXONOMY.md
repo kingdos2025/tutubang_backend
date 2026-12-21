@@ -80,3 +80,28 @@ node scripts/classify-character-taxonomy.mjs --force --concurrency 4
 ```
 
 脚本默认只处理已上线卡片，`--all` 可包含草稿 / 非公开卡；`--only 名称或ID` 可局部处理；进度写入 `~/.tutubang-character-taxonomy/<hash>.json`，重复运行跳过已分类、只重试失败项；`--limit`、`--retries`、`--state` 可调。
+
+## AI 游玩攻略生成（同一脚本）
+
+脚本同时支持为线上角色卡生成面向玩家的 `play_guide`（发现页角色卡、对话页「游玩攻略」），规则在 `config/character_play_guide.php`，不会读取或改写角色提示词字段。
+
+- 后端生成接口：`POST /api/v1/admin/characters/{id}/generate-play-guide`，body `{ "force": false }`；
+- 已有攻略默认复用；`force=true` 可重新生成；
+- 新增状态列：`play_guide_status`（`pending / ready / manual / failed`）、`play_guide_version`、`play_guide_model`、`play_guide_generated_at`、`play_guide_error`；
+- 作者/管理员手工编辑 `play_guide` 会自动记为 `manual`，AI 生成成功后为 `ready` 并记录模型与版本；
+- 列表索引 `(play_guide_status, id)`，公开接口仍只返回安全的 `play_guide` 正文，不暴露提示词。
+
+脚本任务参数：
+
+- `--tasks all`（默认）：补齐未分类的平台标签 + 未生成攻略的卡片；
+- `--tasks taxonomy`：只做平台分类；
+- `--tasks guide`：只生成游玩攻略；
+- `--force-guide`：只强制重写已有攻略；
+- `--force`：分类与攻略都强制重跑。
+
+```powershell
+node scripts/classify-character-taxonomy.mjs --dry-run
+node scripts/classify-character-taxonomy.mjs --tasks guide --limit 2 --concurrency 1
+node scripts/classify-character-taxonomy.mjs --tasks guide --concurrency 3
+node scripts/classify-character-taxonomy.mjs --concurrency 3
+```

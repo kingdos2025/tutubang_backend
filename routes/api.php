@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\Admin\BillingRecordController as AdminBillingRec
 use App\Http\Controllers\Api\V1\AchievementController;
 use App\Http\Controllers\Api\V1\Admin\ChatController as AdminChatController;
 use App\Http\Controllers\Api\V1\Admin\CharacterTaxonomyController as AdminCharacterTaxonomyController;
+use App\Http\Controllers\Api\V1\Admin\CharacterPlayGuideController as AdminCharacterPlayGuideController;
 use App\Http\Controllers\Api\V1\AdminAuditLogController;
 use App\Http\Controllers\Api\V1\AdminTaskController;
 use App\Http\Controllers\Api\V1\ApiConnectionController;
@@ -202,6 +203,7 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
             Route::get('taxonomy/terms', [AdminCharacterTaxonomyController::class, 'terms']);
             Route::put('characters/{character}/taxonomy', [AdminCharacterTaxonomyController::class, 'update']);
             Route::post('characters/{character}/classify-taxonomy', [AdminCharacterTaxonomyController::class, 'classify']);
+            Route::post('characters/{character}/generate-play-guide', [AdminCharacterPlayGuideController::class, 'generate']);
             Route::apiResource('admin-tasks', AdminTaskController::class);
             Route::apiResource('users', AdminUserController::class)->only(['index', 'show', 'update', 'destroy']);
             Route::get('wallet-transactions', [AdminWalletTransactionController::class, 'index']);

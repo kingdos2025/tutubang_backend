@@ -23,6 +23,7 @@ class Character extends Model
         'rating' => 'decimal:2',
         'published_at' => 'datetime',
         'taxonomy_classified_at' => 'datetime',
+        'play_guide_generated_at' => 'datetime',
         'hot_score' => 'integer',
     ];
 
@@ -34,6 +35,11 @@ class Character extends Model
                 $version = $character->spec_version ?: '3.0';
                 $character->card_level = app(\App\Services\CharacterTaxonomyService::class)
                     ->deriveCardLevel($spec, $version);
+            }
+            // 作者 / 管理员手工改写攻略时记为 manual；AI 生成会同时写 status=ready，不覆盖
+            if ($character->isDirty('play_guide') && ! $character->isDirty('play_guide_status')) {
+                $character->play_guide_status = filled($character->play_guide) ? 'manual' : 'pending';
+                $character->play_guide_error = null;
             }
         });
     }

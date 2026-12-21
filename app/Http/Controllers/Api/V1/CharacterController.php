@@ -25,7 +25,7 @@ class CharacterController extends CrudController
 
     protected array $with = ['tags', 'taxonomyTerms', 'creator'];
 
-    protected array $filters = ['status', 'visibility', 'creator_id', 'lead', 'source', 'card_level', 'taxonomy_status'];
+    protected array $filters = ['status', 'visibility', 'creator_id', 'lead', 'source', 'card_level', 'taxonomy_status', 'play_guide_status'];
 
     protected array $searchable = ['name', 'play_guide'];
 
