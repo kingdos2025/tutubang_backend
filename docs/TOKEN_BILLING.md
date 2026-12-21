@@ -88,6 +88,7 @@
 - `POST /chats/{chat}/messages/{message}/image/prompt`：读取目标助手回复、最近 6 条对话、角色外观锚点、画风预设与用户补充要求，调用当前对话模型输出严格 JSON（英文 `prompt` / 英文 `negative` / 中文 `summary`）。
 - 画风预设：自动匹配、日系动画插画、电影感概念艺术、写实摄影、水彩插画、中国水墨、精致插画。
 - 编译调用按普通对话 token 计费（`ai_billing_records.purpose=image_prompt`，同样支持金币优先 FEFO → 钻石、预授权/结算、3 分钟超时兜底）；生图本身仍按张单独计费。
+- 提示词编译 `max_tokens=4096`（思考模型的思考内容同样占用输出预算，避免较长思考导致空 JSON）；`config/billing.php` 的 `image_prompt_max_tokens` 可调。
 - `POST /chats/{chat}/messages/{message}/image` 新增 `negative_prompt`、`prompt_compiled`、`style` 参数：
   - 显式传入 `prompt`（例如编辑后的编译结果）时直接生图；`prompt_optimizer` 对编译结果默认关闭，避免二次改写。
   - 未传 `prompt`（自动配图 / 旧客户端 / 重新生成缺少旧 prompt）时自动调用提示词编译层，再按编译结果生图。
