@@ -65,6 +65,7 @@
 | 类型 | 模型 | 后台字段 / 落库值 | 官方原价与口径 |
 | --- | --- | --- | --- |
 | 对话 | `MiniMax-M3.1-Flash` | `input_price=0.15`、`output_price=0.60`、`cache_read_price=0.015`（USD / 1M tokens）；`cache_write_price` 留空按输入价 | 官方国际站：输入 $0.15、输出 $0.60、缓存读取 $0.015 / 1M tokens |
+| 对话 | `DeepSeek-Flash`（MiniMax 第三方模型，DeepSeek V4.1 Flash 1214） | `input_price=0.30`、`output_price=1.20`、`cache_read_price=0.006`（USD / 1M tokens）；`cache_write_price` 留空按输入价 | 官方国际站高峰价：输入 $0.30、输出 $1.20、缓存读取 $0.006 / 1M tokens；空闲时段官方价 $0.15 / $0.60 / $0.003，静态单价按高峰价托管，可在「对话模型管理」编辑 |
 | 生图 | `image-01`、`image-01-live` | `unit_price=0.0035`（USD / 张），各建一条模型连接 | 官方历史模型价：$0.0035 / 张（国内站参考价 ¥0.025 / 张） |
 | TTS（HD） | `speech-2.8-hd`、`speech-2.6-hd`、`speech-02-hd` | `unit_seconds=10`、`unit_price=0.01`（USD / 10 秒，即 $0.001/秒） | 官方国际站：$100 / 1M 计费字符 = $0.10 / 1k 字符 |
 | TTS（Turbo） | `speech-2.8-turbo`、`speech-2.6-turbo`、`speech-02-turbo` | `unit_seconds=10`、`unit_price=0.006`（USD / 10 秒，即 $0.0006/秒） | 官方国际站：$60 / 1M 计费字符 = $0.06 / 1k 字符 |

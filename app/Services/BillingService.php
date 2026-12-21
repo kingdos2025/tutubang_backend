@@ -232,7 +232,13 @@ class BillingService
         $output = (int) ($usage['completion_tokens'] ?? $usage['output_tokens'] ?? 0);
         $details = is_array($usage['prompt_tokens_details'] ?? null) ? $usage['prompt_tokens_details'] : [];
         $completionDetails = is_array($usage['completion_tokens_details'] ?? null) ? $usage['completion_tokens_details'] : [];
-        $cached = (int) ($details['cached_tokens'] ?? $usage['cache_read_input_tokens'] ?? $usage['cached_tokens'] ?? 0);
+        $cached = (int) (
+            $details['cached_tokens']
+            ?? $usage['cache_read_input_tokens']
+            ?? $usage['cached_tokens']
+            ?? $usage['prompt_cache_hit_tokens']
+            ?? 0
+        );
         $cacheWrite = (int) ($details['cache_write_tokens'] ?? $usage['cache_creation_input_tokens'] ?? 0);
         $reasoning = (int) ($completionDetails['reasoning_tokens'] ?? $usage['reasoning_tokens'] ?? 0);
         $cached = max(0, min($cached, $input));
