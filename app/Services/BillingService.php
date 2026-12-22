@@ -763,7 +763,8 @@ class BillingService
                 $left -= $take;
             }
             if ($left > 0) {
-                $diamondAvailable = max(0, (int) $wallet->diamonds - (int) $wallet->locked_diamonds);
+                // 当前记录已释放 locked_diamonds，但 diamondsConsumed 已计入本次扣款，补扣只能使用剩余可用钻石
+                $diamondAvailable = max(0, (int) $wallet->diamonds - (int) $wallet->locked_diamonds - $diamondsConsumed);
                 $diamondAvailable = (int) (floor($diamondAvailable / $step) * $step);
                 $takeDiamonds = min($left, $diamondAvailable);
                 $extraDiamonds += $takeDiamonds;
