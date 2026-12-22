@@ -49,17 +49,17 @@ class BillingService
 
     public function pointStep(): int
     {
-        return max(1, (int) config('billing.point_step', 1));
+        return max(1, (int) config('billing.point_step', 100));
     }
 
     public function minimumPoints(): int
     {
-        return max(1, (int) config('billing.minimum_points', 1));
+        return max(1, (int) config('billing.minimum_points', 100));
     }
 
     /**
      * 对话 / 翻译 token 计费除数：
-     * 加权用量 = tokens × 后台 USD/1M 单价；原始积分 = 加权用量 ÷ 除数（当前 5），再按 1 积分向上取整。
+     * 加权用量 = tokens × 后台 USD/1M 单价；原始积分 = 加权用量 ÷ 除数（当前 5），再按 100 积分向上取整（最低 100）。
      * 从历史快照结算时优先使用快照里的除数；没有该字段的旧冻结记录沿用旧口径 ÷100。
      */
     public function tokenPointsDivisor(?array $snapshot = null): float
@@ -192,7 +192,7 @@ class BillingService
             $cacheWrite,
             $this->tokenPointsDivisor($snapshot),
         );
-        // 按冻结时快照的取整粒度结算（新记录为 1 积分；老记录仍按 100）。
+        // 按冻结时快照的取整粒度结算（新老记录均为 100 积分步长/最低 100；快照保留原参数以便历史可复算）。
         $quote['rounded_points'] = $this->roundPointsForSnapshot((float) $quote['raw_points'], $snapshot);
 
         return $quote;
