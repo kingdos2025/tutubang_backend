@@ -10,6 +10,14 @@ class WalletAccount extends Model
 
     protected $guarded = [];
 
+    protected $casts = [
+        'diamonds' => 'integer',
+        'coins' => 'integer',
+        'locked_diamonds' => 'integer',
+        'locked_coins' => 'integer',
+        'billing_debt' => 'integer',
+    ];
+
     public function user()
     {
         return $this->belongsTo(User::class);

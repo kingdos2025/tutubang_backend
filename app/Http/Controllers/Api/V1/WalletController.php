@@ -7,6 +7,7 @@ use App\Models\CoinLot;
 use App\Models\User;
 use App\Models\WalletAccount;
 use App\Models\WalletTransaction;
+use App\Services\BillingService;
 use App\Services\WalletService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Http\JsonResponse;
@@ -17,7 +18,8 @@ class WalletController extends ApiController
     public function show(): JsonResponse
     {
         $user = $this->user();
-        $wallet = app(WalletService::class)->expireCoinsForUser($user);
+        // 查看钱包时先自动抵扣透支欠款，保证展示的是结清欠款后的可用积分
+        $wallet = app(BillingService::class)->settleDebtForUser($user);
         $lots = CoinLot::query()
             ->where('user_id', $user->id)
             ->where('remaining_amount', '>', 0)
@@ -28,6 +30,9 @@ class WalletController extends ApiController
         $data = (new GenericResource($wallet->loadMissing('user')))->resolve();
         $data['available_coins'] = max(0, (int) $wallet->coins - (int) $wallet->locked_coins);
         $data['available_diamonds'] = max(0, (int) $wallet->diamonds - (int) $wallet->locked_diamonds);
+        $data['billing_debt'] = max(0, (int) ($wallet->billing_debt ?? 0));
+        $data['available_points'] = max(0, $data['available_coins'] + $data['available_diamonds'] - $data['billing_debt']);
+        $data['overdraft_limit_points'] = app(BillingService::class)->overdraftLimitPoints();
         $data['coin_expires_at'] = optional($lots->first())->expires_at?->toISOString();
         $data['coin_lots'] = $lots->map(fn (CoinLot $lot): array => [
             'id' => $lot->id,

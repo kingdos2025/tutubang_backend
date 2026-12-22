@@ -33,7 +33,7 @@ class WalletService
     ): WalletAccount {
         $this->assertAmount($asset, $amount);
 
-        return DB::transaction(function () use ($user, $asset, $amount, $reason, $referenceType, $referenceId, $description, $idempotencyKey): WalletAccount {
+        $wallet = DB::transaction(function () use ($user, $asset, $amount, $reason, $referenceType, $referenceId, $description, $idempotencyKey): WalletAccount {
             $wallet = $this->lockWallet($user);
             if ($idempotencyKey !== null && WalletTransaction::where('idempotency_key', $idempotencyKey)->exists()) {
                 return $wallet->fresh();
@@ -89,6 +89,13 @@ class WalletService
 
             return $wallet;
         });
+
+        // 充值 / 奖励 / 后台调增到账后，优先自动抵扣 AI 透支欠款
+        if ((int) ($wallet->billing_debt ?? 0) > 0) {
+            $wallet = app(\App\Services\BillingService::class)->settleDebtForUser($user);
+        }
+
+        return $wallet;
     }
 
     public function debit(

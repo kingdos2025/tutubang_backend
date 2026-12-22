@@ -49,19 +49,61 @@ class BillingService
 
     public function pointStep(): int
     {
-        return max(1, (int) config('billing.point_step', 100));
+        return max(1, (int) config('billing.point_step', 1));
+    }
+
+    public function minimumPoints(): int
+    {
+        return max(1, (int) config('billing.minimum_points', 1));
+    }
+
+    /**
+     * 对话 / 翻译 token 计费除数：
+     * 加权用量 = tokens × 后台 USD/1M 单价；原始积分 = 加权用量 ÷ 除数（当前 5），再按 1 积分向上取整。
+     * 从历史快照结算时优先使用快照里的除数；没有该字段的旧冻结记录沿用旧口径 ÷100。
+     */
+    public function tokenPointsDivisor(?array $snapshot = null): float
+    {
+        if ($snapshot === null) {
+            return max(0.000001, (float) config('billing.token_points_divisor', 5));
+        }
+        if (array_key_exists('token_points_divisor', $snapshot)) {
+            return max(0.000001, (float) $snapshot['token_points_divisor']);
+        }
+
+        return 100.0;
+    }
+
+    public function overdraftLimitPoints(): int
+    {
+        return max(0, (int) config('billing.overdraft_limit_points', 2000));
     }
 
     public function roundPoints(float $rawPoints): int
     {
+        return $this->roundPointsBy($rawPoints, $this->pointStep(), $this->minimumPoints());
+    }
+
+    protected function roundPointsBy(float $rawPoints, int $step, int $minimum): int
+    {
         if ($rawPoints <= 0.000000001) {
             return 0;
         }
-        $step = $this->pointStep();
+        $step = max(1, $step);
+        $minimum = max($step, $minimum);
         // 容忍浮点误差，避免恰好 200 点因精度变成 300 点；真实超出仍严格执行向上取整。
         $steps = (int) ceil(($rawPoints / $step) - 1e-9);
 
-        return max(1, $steps) * $step;
+        return max($minimum, $steps * $step);
+    }
+
+    /** 按冻结时的价格快照取整；老记录（无 point_step）沿用旧 100 点取整，避免追溯改价。 */
+    protected function roundPointsForSnapshot(float $rawPoints, array $snapshot): int
+    {
+        $step = max(1, (int) ($snapshot['point_step'] ?? 100));
+        $minimum = max($step, (int) ($snapshot['minimum_points'] ?? ($snapshot['point_step'] ?? 100)));
+
+        return $this->roundPointsBy($rawPoints, $step, $minimum);
     }
 
     public function snapshotForPrice(AiModelPrice $price): array
@@ -70,6 +112,7 @@ class BillingService
             'model_type' => $price->model_type,
             'points_per_usd' => $this->pointsPerUsd(),
             'point_step' => $this->pointStep(),
+            'minimum_points' => $this->minimumPoints(),
         ];
 
         if ($price->model_type === 'chat') {
@@ -82,6 +125,7 @@ class BillingService
                 'output_price_usd' => (float) $price->output_price,
                 'cache_read_price_usd' => $price->cache_read_price !== null ? (float) $price->cache_read_price : $input,
                 'cache_write_price_usd' => $price->cache_write_price !== null ? (float) $price->cache_write_price : $input,
+                'token_points_divisor' => $this->tokenPointsDivisor(),
             ];
         } else {
             if ($price->unit_price === null || (float) $price->unit_price <= 0) {
@@ -109,6 +153,7 @@ class BillingService
         int $outputTokens,
         int $cachedInput = 0,
         int $cacheWrite = 0,
+        ?float $divisor = null,
     ): array {
         $inputTokens = max(0, $inputTokens);
         $outputTokens = max(0, $outputTokens);
@@ -116,13 +161,16 @@ class BillingService
         $cacheWrite = max(0, min($cacheWrite, max(0, $inputTokens - $cachedInput)));
         $uncached = max(0, $inputTokens - $cachedInput - $cacheWrite);
 
-        $rawUsd = (
+        $weighted = (
             $uncached * $inputPrice
             + $cachedInput * $cacheReadPrice
             + $cacheWrite * $cacheWritePrice
             + $outputTokens * $outputPrice
-        ) / 1_000_000;
-        $rawPoints = $rawUsd * $this->pointsPerUsd();
+        );
+        $divisor = max(0.000001, $divisor ?? $this->tokenPointsDivisor());
+        // 原始积分 = 加权 token 用量 ÷ 除数（当前 5）；例 1597.8 ÷ 5 = 319.56 积分。
+        $rawPoints = $weighted / $divisor;
+        $rawUsd = $rawPoints / $this->pointsPerUsd();
 
         return [
             'raw_usd' => round($rawUsd, 10),
@@ -142,7 +190,12 @@ class BillingService
             $outputTokens,
             $cachedInput,
             $cacheWrite,
+            $this->tokenPointsDivisor($snapshot),
         );
+        // 按冻结时快照的取整粒度结算（新记录为 1 积分；老记录仍按 100）。
+        $quote['rounded_points'] = $this->roundPointsForSnapshot((float) $quote['raw_points'], $snapshot);
+
+        return $quote;
     }
 
     protected function mediaQuoteFromSnapshot(array $snapshot, string $modelType, float $quantity): array
@@ -166,7 +219,7 @@ class BillingService
         return [
             'raw_usd' => round($rawUsd, 10),
             'raw_points' => round($rawPoints, 6),
-            'rounded_points' => $this->roundPoints($rawPoints),
+            'rounded_points' => $this->roundPointsForSnapshot($rawPoints, $snapshot),
             'unit_count' => round($unitCount, 6),
             'unit_label' => $snapshot['unit_label'] ?? $unitLabel,
             'unit_seconds' => $unitSeconds,
@@ -279,17 +332,8 @@ class BillingService
             $inputEstimate,
             $maxOutputTokens,
         );
-        // 超时兜底按「输入 token + 500 积分」计费，预授权至少覆盖该金额。
-        $inputOnlyQuote = $this->tokenQuote(
-            (float) $snapshot['input_price_usd'],
-            (float) $snapshot['cache_read_price_usd'],
-            (float) $snapshot['cache_write_price_usd'],
-            (float) $snapshot['output_price_usd'],
-            $inputEstimate,
-            0,
-        );
-        $timeoutFloor = $this->roundPoints($inputOnlyQuote['raw_points'] + $this->timeoutPenaltyPoints());
-        $holdPoints = max($this->pointStep(), $quote['rounded_points'], $timeoutFloor);
+        // 只冻结正常请求的预计用量；超时罚金仅在真的超时结算时收取（不足部分走透支额度）。
+        $holdPoints = max($this->minimumPoints(), $quote['rounded_points']);
 
         return $this->createHold($user, $price, $holdPoints, $purpose, $requestKey, $context, $snapshot, [
             'usage_source' => 'estimated',
@@ -313,7 +357,7 @@ class BillingService
         }
         $snapshot = $this->snapshotForPrice($price);
         $quote = $this->mediaQuoteFromSnapshot($snapshot, $price->model_type, (float) $quantity);
-        $holdPoints = max($this->pointStep(), $quote['rounded_points']);
+        $holdPoints = max($this->minimumPoints(), $quote['rounded_points']);
 
         return $this->createHold($user, $price, $holdPoints, $purpose, $requestKey, $context, $snapshot, [
             'unit_count' => $quote['unit_count'],
@@ -340,11 +384,16 @@ class BillingService
             $wallet = $this->wallet->lockWallet($user);
             $this->wallet->expireCoinsLocked($user, $wallet);
 
-            $need = $points;
-            $allocations = [];
-            $coinHold = 0;
-            $step = $this->pointStep();
+            // 先自动抵扣历史透支欠款；仍未结清则暂停新的 AI 调用
+            $debtLeft = $this->collectDebtLocked($user, $wallet);
+            if ($debtLeft > 0) {
+                throw new BillingException(
+                    "您有 {$debtLeft} 积分透支欠款，充值或完成任务领取积分会自动抵扣；结清后才能继续使用 AI。",
+                    402,
+                );
+            }
 
+            $step = $this->pointStep();
             $lots = CoinLot::query()
                 ->where('user_id', $user->id)
                 ->where('status', 'active')
@@ -355,6 +404,40 @@ class BillingService
                 ->lockForUpdate()
                 ->get();
 
+            $coinAvailable = 0;
+            foreach ($lots as $lot) {
+                $available = (int) $lot->remaining_amount - (int) $lot->locked_amount;
+                $coinAvailable += max(0, (int) (floor($available / $step) * $step));
+            }
+            $diamondAvailable = (int) $wallet->diamonds - (int) $wallet->locked_diamonds;
+            $diamondAvailable = max(0, (int) (floor($diamondAvailable / $step) * $step));
+            $availableTotal = $coinAvailable + $diamondAvailable;
+
+            if ($availableTotal <= 0) {
+                throw new BillingException(
+                    '可用积分为 0，至少需要 1 积分才能开始本次调用。请充值或完成任务领取积分后再试。',
+                    402,
+                );
+            }
+
+            // 尾部余额不足时：允许用可用余额 + 剩余小额透支额度覆盖本次预冻结；其他进行中的冻结额度也占用透支上限
+            $creditLimit = $this->overdraftLimitPoints();
+            $reservedCredit = (int) AiBillingRecord::query()
+                ->where('user_id', $user->id)
+                ->where('status', 'held')
+                ->sum('held_credit_points');
+            $creditRoom = max(0, $creditLimit - (int) ($wallet->billing_debt ?? 0) - $reservedCredit);
+            if ($availableTotal + $creditRoom < $points) {
+                $short = $points - $availableTotal - $creditRoom;
+                throw new BillingException(
+                    "可用积分不足：本次预计最多需冻结 {$points} 积分，当前可用 {$availableTotal} 积分，尾部最多可透支 {$creditRoom} 积分，还差 {$short} 积分。请充值或完成任务领取积分后再试。",
+                    402,
+                );
+            }
+
+            $need = $points;
+            $allocations = [];
+            $coinHold = 0;
             foreach ($lots as $lot) {
                 if ($need <= 0) {
                     break;
@@ -372,16 +455,9 @@ class BillingService
                 $need -= $take;
             }
 
-            $diamondAvailable = (int) $wallet->diamonds - (int) $wallet->locked_diamonds;
-            $diamondAvailable = (int) (floor(max(0, $diamondAvailable) / $step) * $step);
-            if ($need > 0 && $diamondAvailable < $need) {
-                $availableTotal = $coinHold + $diamondAvailable;
-                throw new BillingException(
-                    "可用余额不足：本次需预授权 {$points} 点，当前可用 {$availableTotal} 点（金币优先，不足再扣钻石）。请充值钻石或完成任务领取金币后再试。",
-                    402,
-                );
-            }
-            $diamondHold = $need;
+            $diamondHold = min($need, $diamondAvailable);
+            $need -= $diamondHold;
+            $creditHold = max(0, $need);
 
             if ($coinHold > 0) {
                 $wallet->locked_coins = (int) $wallet->locked_coins + $coinHold;
@@ -409,10 +485,118 @@ class BillingService
                 'pricing_snapshot' => $snapshot,
                 'held_coins' => $coinHold,
                 'held_diamonds' => $diamondHold,
+                'held_credit_points' => $creditHold,
                 'hold_allocations' => $allocations,
                 'held_at' => now(),
                 'hold_expires_at' => now()->addMinutes(max(1, (int) config('billing.hold_ttl_minutes', 10))),
             ], $initialFields));
+        });
+    }
+
+    /**
+     * 用当前可用余额抵扣透支欠款（金币批次 FEFO → 钻石）；调用方必须已锁定钱包。
+     * 返回抵扣后仍剩余的欠款积分。
+     */
+    protected function collectDebtLocked(User $user, WalletAccount $wallet): int
+    {
+        $debt = max(0, (int) ($wallet->billing_debt ?? 0));
+        if ($debt <= 0) {
+            return 0;
+        }
+
+        $remaining = $debt;
+        $paidCoins = 0;
+        $paidDiamonds = 0;
+        $step = $this->pointStep();
+
+        $lots = CoinLot::query()
+            ->where('user_id', $user->id)
+            ->where('status', 'active')
+            ->where('expires_at', '>', now())
+            ->whereColumn('remaining_amount', '>', 'locked_amount')
+            ->orderBy('expires_at')
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+        foreach ($lots as $lot) {
+            if ($remaining <= 0) {
+                break;
+            }
+            $available = (int) $lot->remaining_amount - (int) $lot->locked_amount;
+            $available = max(0, (int) (floor($available / $step) * $step));
+            if ($available <= 0) {
+                continue;
+            }
+            $take = min($available, $remaining);
+            $lot->remaining_amount = (int) $lot->remaining_amount - $take;
+            if ((int) $lot->remaining_amount <= 0) {
+                $lot->status = 'depleted';
+            }
+            $lot->save();
+            $paidCoins += $take;
+            $remaining -= $take;
+        }
+
+        if ($remaining > 0) {
+            $available = max(0, (int) $wallet->diamonds - (int) $wallet->locked_diamonds);
+            $available = max(0, (int) (floor($available / $step) * $step));
+            $paidDiamonds = min($available, $remaining);
+            $remaining -= $paidDiamonds;
+        }
+
+        if ($paidCoins <= 0 && $paidDiamonds <= 0) {
+            return $debt;
+        }
+
+        if ($paidCoins > 0) {
+            $wallet->coins = max(0, (int) $wallet->coins - $paidCoins);
+        }
+        if ($paidDiamonds > 0) {
+            $wallet->diamonds = max(0, (int) $wallet->diamonds - $paidDiamonds);
+        }
+        $wallet->billing_debt = $remaining;
+        $wallet->save();
+        $this->wallet->syncUser($user, $wallet);
+
+        if ($paidCoins > 0) {
+            $this->wallet->appendLedger(
+                $user,
+                $wallet,
+                'coins',
+                'debit',
+                -$paidCoins,
+                'consume',
+                'ai_billing_debt',
+                null,
+                'AI 计费 · 透支欠款抵扣（金币）',
+            );
+        }
+        if ($paidDiamonds > 0) {
+            $this->wallet->appendLedger(
+                $user,
+                $wallet,
+                'diamonds',
+                'debit',
+                -$paidDiamonds,
+                'consume',
+                'ai_billing_debt',
+                null,
+                'AI 计费 · 透支欠款抵扣（钻石）',
+            );
+        }
+
+        return $remaining;
+    }
+
+    /** 入账或查看钱包时自动用可用余额抵扣透支欠款，返回最新钱包。 */
+    public function settleDebtForUser(User $user): WalletAccount
+    {
+        return DB::transaction(function () use ($user): WalletAccount {
+            $wallet = $this->wallet->lockWallet($user);
+            $this->wallet->expireCoinsLocked($user, $wallet);
+            $this->collectDebtLocked($user, $wallet);
+
+            return $wallet->fresh();
         });
     }
 
@@ -490,7 +674,7 @@ class BillingService
 
             $inputQuote = $this->tokenQuoteFromSnapshot($snapshot, $inputTokens, 0, $cachedInput, $cacheWrite);
             $rawPoints = $inputQuote['raw_points'] + $this->timeoutPenaltyPoints();
-            $roundedPoints = max($this->pointStep(), $this->roundPoints($rawPoints));
+            $roundedPoints = max($this->minimumPoints(), $this->roundPointsForSnapshot($rawPoints, $snapshot));
 
             return $this->applySettlement($record, $roundedPoints, [
                 'usage_source' => 'timeout',
@@ -584,6 +768,19 @@ class BillingService
                 $extraDiamonds += $takeDiamonds;
                 $left -= $takeDiamonds;
             }
+            // 尾部不足部分走小额透支（记入钱包欠款），超过剩余透支额度的部分才记为未覆盖
+            $overdraftUsed = 0;
+            if ($left > 0) {
+                $creditLimit = $this->overdraftLimitPoints();
+                $reservedOthers = (int) AiBillingRecord::query()
+                    ->where('user_id', $user->id)
+                    ->where('status', 'held')
+                    ->where('id', '!=', $record->id)
+                    ->sum('held_credit_points');
+                $creditRoom = max(0, $creditLimit - (int) ($wallet->billing_debt ?? 0) - $reservedOthers);
+                $overdraftUsed = min($left, $creditRoom);
+                $left -= $overdraftUsed;
+            }
             $uncovered = $left;
         }
 
@@ -592,6 +789,7 @@ class BillingService
 
         $wallet->coins = max(0, (int) $wallet->coins - $totalCoinsCharged);
         $wallet->diamonds = max(0, (int) $wallet->diamonds - $totalDiamondsCharged);
+        $wallet->billing_debt = (int) ($wallet->billing_debt ?? 0) + $overdraftUsed;
         $wallet->save();
         $this->wallet->syncUser($user, $wallet);
 
@@ -631,6 +829,7 @@ class BillingService
             'charged_coins' => $totalCoinsCharged,
             'charged_diamonds' => $totalDiamondsCharged,
             'uncovered_points' => $uncovered,
+            'overdraft_points' => $overdraftUsed,
             'revenue_usd' => round($points / $this->pointsPerUsd(), 6),
             'settled_at' => now(),
         ]))->save();

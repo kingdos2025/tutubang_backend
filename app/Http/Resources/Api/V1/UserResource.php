@@ -35,6 +35,7 @@ class UserResource extends JsonResource
             'wallet' => $this->whenLoaded('wallet', fn () => [
                 'diamonds' => $this->wallet->diamonds,
                 'coins' => $this->wallet->coins,
+                'billing_debt' => (int) ($this->wallet->billing_debt ?? 0),
             ]),
         ];
     }
