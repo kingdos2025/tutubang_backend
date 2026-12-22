@@ -25,10 +25,20 @@
 | --- | --- | --- |
 | `GET` | `/api/v1/chats/{chat}/messages` | 每条消息附带 `creations` 数组（按生成顺序） |
 | `POST` | `/api/v1/chats/{chat}/messages/{message}/translate` | `target_lang?`（`zh-CN/zh-TW/en/ja/ko`，留空自动中英互译）、`refresh?` |
-| `POST` | `/api/v1/chats/{chat}/messages/{message}/image` | `prompt?`（留空取回复正文）、`model?`、`aspect_ratio?`、`n?`、`prompt_optimizer?` |
+| `POST` | `/api/v1/chats/{chat}/messages/{message}/image/prompt` | 编译生图提示词：`style?`（`auto/anime/cinematic/realistic/watercolor/ink/illustration`）、`hint?`；按对话 token 独立计费 |
+| `POST` | `/api/v1/chats/{chat}/messages/{message}/image` | `prompt?`（留空时服务端自动编译）、`negative_prompt?`、`prompt_compiled?`、`style?`、`model?`、`aspect_ratio?`、`n?`、`prompt_optimizer?` |
 | `POST` | `/api/v1/chats/{chat}/messages/{message}/voice` | `voice_id?`、`model?`、`speed?`、`volume?`、`pitch?`、`format?`、`refresh?`；文本默认取回复正文（≤2000 字） |
 
 - 仅允许对 `assistant` 消息调用；用户消息返回 422。
 - 翻译使用当前会话绑定或可用的 `chat` 连接；生图 / 语音使用对应的 `image` / `tts` 连接（优先已启用、`priority` 最小）。
 - 文件仍保存在 `storage/app/generations/{images,voices}`，通过 `/api/v1/media/{images,voices}/{file}` 公开读取。
 - 旧的 `/images`、`/voices`、`/images/generate`、`/voices/generate` 仅保留兼容；前端已移除独立「AI 创作」抽屉和「绘图」页面入口。
+- 生图遇到上游瞬时失败（RPC 超时、空 `image_urls`、下载失败等）会自动重试一次；余额不足、鉴权、参数错误等确定性错误不重试。最终失败时释放预授权，不扣用户费用；失败记录保留用于排障。
+- 前端首次生成时自动编译提示词；「重新生成」直接沿用记录里的正向 / 负面提示词、模型与画幅，并可修改提示词或重新选择 `aspect_ratio`（画幅）后再提交，不会自动再次编译计费。
+
+## 数据保留口径
+
+- `message_creations` 只通过 `chat_message_id` 外键级联到 `chat_messages`；删除角色卡（用户 / 管理员删除均为 `characters` 软删除）不会删除用户的会话、消息、配图 / 语音创作记录或已生成的媒体文件。
+- 即使把角色行物理删除，`message_creations` 记录仍保留（没有角色外键）；但成就页按 `session.character` 取角色名 / 头像，删后无法回溯，只能显示为通用「AI 创作」。如需长期保留角色信息，应在创作记录里冗余快照角色名 / 头像。
+- 管理员在管理台彻底删除对话时会物理删除 `chat_messages`，对应 `message_creations` 会随外键级联删除；已写入磁盘的图片 / 音频文件当前不会随之清理（需另行清理任务）。
+- 钱包余额与钱包流水直接归属 `users`，与角色卡、消息无关联，不受删除角色卡影响。

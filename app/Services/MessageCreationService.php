@@ -559,6 +559,10 @@ PROMPT;
         $prompt = trim((string) ($data['prompt'] ?? ''));
         $negative = trim((string) ($data['negative_prompt'] ?? ''));
         $compiled = (bool) ($data['prompt_compiled'] ?? false);
+        $style = (string) ($data['style'] ?? 'auto');
+        if (! array_key_exists($style, self::IMAGE_PROMPT_STYLES)) {
+            $style = 'auto';
+        }
         if ($prompt === '') {
             $compiledResult = $this->compileImagePrompt($session, $message, [
                 'style' => (string) ($data['style'] ?? 'auto'),
@@ -587,6 +591,7 @@ PROMPT;
             'aspect_ratio' => $aspect,
             'n' => $count,
             'prompt_optimizer' => $optimizer,
+            'style' => $style,
         ], $source, $hash, $connection?->provider ?: ApiConnection::PROVIDER_MINIMAX, $model);
         $started = microtime(true);
         $billingRecord = null;
@@ -607,9 +612,27 @@ PROMPT;
                     'message_creation_id' => $creation->id,
                 ],
             );
-            $result = $media->generateImages($finalPrompt, $model, $aspect, $count, $optimizer);
-            $files = is_array($result['files'] ?? null) ? $result['files'] : [];
-            if ($files === []) {
+            $result = null;
+            $files = [];
+            $attempts = 2;
+            for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+                try {
+                    $result = $media->generateImages($finalPrompt, $model, $aspect, $count, $optimizer);
+                    $files = is_array($result['files'] ?? null) ? $result['files'] : [];
+                    if ($files !== []) {
+                        break;
+                    }
+                    $failure = new \RuntimeException('图像接口没有返回图片');
+                } catch (Throwable $e) {
+                    $failure = $e;
+                }
+                if ($attempt >= $attempts || ! $this->isRetryableImageFailure($failure)) {
+                    throw $failure;
+                }
+                // 上游偶发 RPC 超时 / 空结果，短暂等待后自动重试一次，避免用户手动再点一次。
+                usleep(800 * 1000);
+            }
+            if ($result === null || $files === []) {
                 throw new \RuntimeException('图像接口没有返回图片');
             }
             $urls = array_map(fn (string $file): string => '/api/v1/media/images/'.$file, $files);
@@ -651,6 +674,23 @@ PROMPT;
 
             throw $e;
         }
+    }
+
+    /**
+     * 生图上游偶发失败的自动重试判定：
+     * 只对超时 / 空结果 / 下载等临时错误重试；余额、鉴权、参数等确定性错误不重试。
+     */
+    protected function isRetryableImageFailure(Throwable $e): bool
+    {
+        $message = $e->getMessage();
+        if (preg_match('/余额不足|鉴权|未配置|参数错误|不支持|违规|敏感|invalid/i', $message)) {
+            return false;
+        }
+
+        return (bool) preg_match(
+            '/没有返回图片|下载失败|下载内容为空|返回异常|无法连接|连接.*(失败|超时)|timeout|timed out|请求超时|cURL error|HTTP 5\d\d|rpc timeout|rate limit|too many requests/i',
+            $message,
+        );
     }
 
     /** 语音：把这一条角色回复转成语音，调用当前可用的 TTS模型连接。 */
