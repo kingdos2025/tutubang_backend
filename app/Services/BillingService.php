@@ -731,6 +731,7 @@ class BillingService
         $extraCoins = 0;
         $extraDiamonds = 0;
         $uncovered = 0;
+        $overdraftUsed = 0;
         $step = $this->pointStep();
         if ($extraNeeded > 0) {
             $left = $extraNeeded;
@@ -769,7 +770,6 @@ class BillingService
                 $left -= $takeDiamonds;
             }
             // 尾部不足部分走小额透支（记入钱包欠款），超过剩余透支额度的部分才记为未覆盖
-            $overdraftUsed = 0;
             if ($left > 0) {
                 $creditLimit = $this->overdraftLimitPoints();
                 $reservedOthers = (int) AiBillingRecord::query()
