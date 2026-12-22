@@ -19,19 +19,20 @@
   - 例：输入 token 原始积分 24.5 → `24.5 + 500 = 524.5` → 按 100 向上取整，扣 600 积分
   - 输入 token 优先取已收到的上游 usage；未收到时用发送给模型的 messages 保守估算（按输入收费价，无缓存信息时按未缓存输入价）
   - 已产生的部分正文 / 推理仍保存到消息以便查看，但不计入超时扣点
-  - 预授权只冻结正常用量报价，**不再**提前把 500 超时罚金算进冻结额；仅当真的超时才按上面的公式扣款，超出冻结部分优先用可用余额、再走小额透支
+- 调用前只估算正常用量报价用于额度校验，**不冻结任何资金**，也**不**提前把 500 超时罚金算进预计额；仅当真的超时结算时才按上面的公式扣款，实际扣款优先用可用余额、再走小额透支
   - 翻译（同一对话模型）同步使用 180 秒总时限与相同超时计费规则
   - 计费审计记录 `usage_source=timeout`，`error` 写明超时原因；前端对话会收到错误事件并展示
 - 小额透支（2026-12-22 起，`overdraft_limit_points=500` = $0.05）：
-  - 正常请求预冻结 = 正常输入估算 + `max_tokens` 输出估算（按新口径）；若可用余额不足以覆盖预冻结，允许用「可用余额 + 剩余透支额度」覆盖（仍要求至少有正积分余额）。
-  - 实际结算超过可用余额的部分记入 `wallet_accounts.billing_debt`（`ai_billing_records.overdraft_points`）；挂起冻结中由透支额度覆盖的部分记入 `ai_billing_records.held_credit_points`，进行中的多个请求共同占用额度。
+  - **调用期间不冻结资金**：不写 `wallet_accounts.locked_coins / locked_diamonds`，不增加 `coin_lots.locked_amount`，不扣余额；调用前只计算正常输入估算 + `max_tokens` 输出估算（按新口径）并检查「当前可用余额 + 剩余透支额度 - 在途预计敞口」是否足够（仍要求至少有正积分余额），不足则拒绝且不调用上游、不生成计费记录。
+  - 在途记录把预计消耗写入 `ai_billing_records.estimated_points` 仅作并发敞口控制（防止同一份余额被多个并发请求重复透支），不是资金冻结；`held_coins / held_diamonds / held_credit_points` 新记录均为 0（旧列仅用于兼容历史记录）。
+  - 回复完成后按真实 usage 结算：直接从可用金币批次（FEFO）→ 可用钻石扣除；超过可用余额的部分记入 `wallet_accounts.billing_debt`（`ai_billing_records.overdraft_points`），单次最多 500，超过额度才记 `uncovered_points`。
   - 有未结清 `billing_debt` 时暂停新的 AI 调用并给出明确提示；充值 / 签到 / 任务奖励 / 后台调增到账时自动抵扣欠款（`WalletService::credit` → `BillingService::settleDebtForUser`），查看 `/wallet` 或发起新调用前也会自动抵扣；抵扣写钱包流水（“AI 计费 · 透支欠款抵扣”）。
   - 抵扣顺序同消费：金币批次 FEFO → 钻石；透支仅作尾部兜底，不得用于规避余额为 0 的账号风控起点。
 
 ## 数据结构
 
 - `ai_model_prices`：模型最终收费价结算表（`model_type + model` 唯一），由 `api_connections` 上的计费字段在保存时同步（`api_connection_id`、`unit_seconds` 等）。
-- `ai_billing_records`：每次 AI 调用的预授权与结算审计（真实/估算用量、价格快照、扣点、金币/钻石拆分、实收 USD 等）。
+- `ai_billing_records`：每次 AI 调用的待结算记录与结算审计（`estimated_points` 预计敞口、真实/估算用量、价格快照、扣点、金币/钻石拆分、透支 `overdraft_points`、实收 USD 等）。
 - `coin_lots`：金币批次（`granted_amount`、`remaining_amount`、`locked_amount`、`expires_at`、`status`、幂等键）。
 - `wallet_transactions.idempotency_key`：钱包流水幂等键。
 
@@ -43,20 +44,21 @@
   - 历史金币转为一条期初批次，到期时间为迁移时间 + 30 天。
 - `2026_12_21_000012_add_model_pricing_to_api_connections.php`：模型计费字段并入 `api_connections`，TTS 支持按秒计费。
 - `2026_12_22_010000_add_billing_overdraft_and_integrity.php`：新增 `wallet_accounts.billing_debt`、`ai_billing_records.held_credit_points`、`ai_billing_records.overdraft_points`。
+- `2026_12_22_020000_add_estimated_points_to_ai_billing_records.php`：新增 `ai_billing_records.estimated_points`（不冻结资金的预计敞口）。
 
-## 预授权 → 结算
+## 调用校验 → 按实际用量结算（不冻结资金）
 
-- 调用前根据输入估算与 `max_tokens` 按 `÷5` 口径计算正常预冻结积分，在一个事务中按 FEFO 冻结金币批次，不足部分冻结钻石；余额不足时可用余额 + 剩余小额透支额度补足，并记 `held_credit_points`；余额为 0 或可用额度仍不足才拒绝，不调用上游。
-- 成功返回后按上游真实 usage 结算：扣减已冻结的金币/钻石并释放多余冻结，多冻结部分退回。实际积分超过冻结时先从剩余可用余额补扣，仍不足的进入 `overdraft_points`（钱包 `billing_debt`）；超过透支额度的部分才记入 `uncovered_points` 审计。
-- 上游失败 / 取消且无输出：释放全部冻结；部分输出或流式取消：按真实 usage（缺失时按估算并标记 `estimated`）结算。
+- 调用前根据输入估算与 `max_tokens` 按 `÷5` 口径计算预计消耗，仅做额度校验：需要当前正积分余额，且 `可用余额 + 500 透支额度 - 在途预计敞口` 足以覆盖预计消耗；不锁定/扣减任何金币批次、钻石或钱包字段，只创建 `status=held` 的待结算审计记录并写 `estimated_points`。预计不足才拒绝，不调用上游。
+- 成功返回后按上游真实 usage 结算：`applySettlement` 直接从当前可用金币批次（FEFO）→ 可用钻石扣除实际积分，仍不足的进入 `overdraft_points`（钱包 `billing_debt`，最多 500）；超过透支额度的部分才记入 `uncovered_points` 审计。扣款前钱包余额/可用积分始终完整可用，结算时才减少。
+- 上游失败 / 取消且无输出：仅把待结算记录置为 `released`，无资金扣减/退回（因为从未冻结）；部分输出或流式取消：按真实 usage（缺失时按估算并标记 `estimated`）直接结算。
 - 对话与重新生成：OpenAI 兼容 SSE 请求带 `stream_options.include_usage=true`，读取最终 usage 块；无 usage 时使用保守估算。
-- 翻译、配图、配语音（消息级创作与直接生成接口）均接入同一预授权 / 结算流程。
-- 预授权超时时间默认 10 分钟，超时可由 `billing:maintenance` 释放。
+- 翻译、配图、配语音（消息级创作与直接生成接口）均接入同一无冻结校验 / 结算流程。
+- 待结算记录超时时间默认 10 分钟，超时由 `billing:maintenance` 标记释放（不涉及资金冻结）；兼容旧版本仍带冻结字段的记录时会正常释放旧锁定。
 
 ## 后台与命令
 
 - 管理台「对话模型管理 / 生图模型管理 / TTS模型管理」：在模型连接表单中维护价格、计费开关；未配置有效价格的启用模型会被服务端拦截并提示管理员配置。
-- 管理台 `/admin/sillytavern-tool/billing-records`「计费记录」：只读查看预授权/结算审计。
+- 管理台 `/admin/sillytavern-tool/billing-records`「计费记录」：只读查看待结算/结算审计（新记录 held_coins / held_diamonds / held_credit_points 均为 0，仅 estimated_points 预计敞口）。
 - 用户端钱包接口 `GET /wallet` 返回可用余额、最早金币到期时间与金币批次摘要。
 - `php artisan billing:maintenance`：释放超时预授权、核销到期金币；建议由定时任务定期执行（钱包查询/入账/调用前也会惰性核销）。
 - `GET /wallet` 新增返回 `billing_debt`、`available_points`（= 可用金币 + 可用钻石 - 欠款）、`overdraft_limit_points`；用户端「会员中心（钻石页签）」、个人页钱包与首页顶栏统一展示可用积分（永久积分 = 原钻石，限时积分 = 原金币）。
@@ -65,11 +67,11 @@
 
 部署后必须在后台对应模型连接中为实际使用的模型填写启用价格，否则调用会被 503 拦截。当前线上对话连接默认模型 `MiniMax-M3.1-Flash`；生图 `image-01` / `image-01-live`；TTS `speech-2.8-hd` 等模型名需与连接实际使用的模型名完全一致（区分大小写）。
 
-2026-12-22 上线款（提交 `9f3a584` / `92eb5bb` / `f06c9af` / `10aa865` / `766eb1e`）：
+2026-12-22 上线款（提交 `9f3a584` / `92eb5bb` / `f06c9af` / `10aa865` / `766eb1e` / `58df34b` / `ead7f6e`）：
 
 - `token_points_divisor=5`、`point_step=100`、`minimum_points=100`、`overdraft_limit_points=500`（均在 `config/billing.php`，可按环境覆盖）；快照写入 `token_points_divisor` / `point_step` / `minimum_points`，旧冻结记录按旧口径结算。
-- 预冻结不再包含 500 超时罚金；普通短会话冻结约为 `M3.1-Flash 200 积分` / `DeepSeek-Flash 300 积分`（随上下文和 `max_tokens` 变化），结算按 `raw ÷5` 后向上取整到 100 的倍数、最低 100（如短消息原始 15.12 / 6.294 积分 → 实扣 100 积分）。
-- 生产 API 回归 47/47 通过：原始积分 `÷5` 逐记录验算、100 积分取整/最低 100、500 积分发送不被拦（DeepSeek 短消息原始 18.24 → 扣 100，余额 500→400；MiniMax-M3.1 短消息原始 4.974 → 扣 100，冻结 200 而非旧 600）；100 积分长消息（冻结 600 = 100 钻石 + 500 透支预留，刚好在额度内）原始 157.26 → 200，扣 100 钻石 + 100 欠款；欠款拦截不生成记录；充值 500 自动抵扣欠款 100 剩 400；超长消息所需冻结 1400 > 可用 400 + 透支 500，被拦截提示还差 500、不扣款/不产生记录；结清后短消息原始 10.5 → 扣 100。测试临时用户/角色/会话已清理。
+- 取消资金冻结（`58df34b`）：`createHold` 只写入 `estimated_points` 预计敞口并做额度校验，不修改 `locked_coins / locked_diamonds / coin_lots.locked_amount`、不写 held 金额；回复成功后直接按实际 usage 从可用余额扣款，不足进入 `overdraft_points`（≤500 欠款）。进行中短会话预计敞口：MiniMax-M3.1-Flash 200 积分、DeepSeek-Flash 300 积分（随上下文和 `max_tokens` 变化），仅占并发校验，钱包余额不变。
+- 生产 API 回归 52/52 通过：请求进行中轮询 `/wallet` 4 次采样可用积分仍为 500、`locked_diamonds=0`、`locked_coins=0`、`available_points=500`；结算后才扣 100（余额 500→400）。DeepSeek 短消息输入 100 / 输出 179 tokens，加权 244.8 → 48.96 → 实扣 100；MiniMax-M3.1 短消息 31.47 → 4.974 → 100，`estimated_points=200` 且 `held_*` 全 0。用户 B 初始 100 积分发送长消息（预计 600，仍不冻结）：实际输入 2501 / 输出 37，加权 794.7 → 158.94 → 200，结算 100 钻石 + 100 透支欠款；欠款期间拦截且不新增记录；充值 500 自动抵扣 100 剩 400；超长消息预计 1400 > 可用 400 + 透支 500 被拦截（新文案“本次预计最多需消耗…剩余可透支额度 500 积分，还差 500 积分”，无“冻结/预授权”），余额 400 不变、无欠款、无新记录；结清后短消息原始 9.3 → 100，余额 400→300。测试临时用户/角色/会话已清理。
 
 ## MiniMax 官方定价落库（2026-12-21）
 
@@ -100,7 +102,7 @@
 - 新增角色字段 `characters.image_appearance`（longText nullable），后台角色卡与作者工作室可编辑；仅作者/管理员可见，不下发普通用户端。提示词编译时优先使用该外观锚点，留空回退角色 `description` + `personality`。
 - `POST /chats/{chat}/messages/{message}/image/prompt`：读取目标助手回复、最近 6 条对话、角色外观锚点、画风预设与用户补充要求，调用当前对话模型输出严格 JSON（英文 `prompt` / 英文 `negative` / 中文 `summary`）。
 - 画风预设：自动匹配、日系动画插画、电影感概念艺术、写实摄影、水彩插画、中国水墨、精致插画。
-- 编译调用按普通对话 token 计费（`ai_billing_records.purpose=image_prompt`，同样支持金币优先 FEFO → 钻石、预授权/结算、3 分钟超时兜底）；生图本身仍按张单独计费。
+- 编译调用按普通对话 token 计费（`ai_billing_records.purpose=image_prompt`，同样支持金币优先 FEFO → 钻石、无冻结调用校验/结算、3 分钟超时兜底）；生图本身仍按张单独计费。
 - 提示词编译 `max_tokens=4096`（思考模型的思考内容同样占用输出预算，避免较长思考导致空 JSON）；`config/billing.php` 的 `image_prompt_max_tokens` 可调。
 - `POST /chats/{chat}/messages/{message}/image` 新增 `negative_prompt`、`prompt_compiled`、`style` 参数：
   - 显式传入 `prompt`（例如编辑后的编译结果）时直接生图；`prompt_optimizer` 对编译结果默认关闭，避免二次改写。
