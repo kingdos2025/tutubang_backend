@@ -13,6 +13,7 @@ class AiBillingRecord extends Model
     protected $casts = [
         'pricing_snapshot' => 'array',
         'hold_allocations' => 'array',
+        'estimated_points' => 'integer',
         'input_tokens' => 'integer',
         'cached_input_tokens' => 'integer',
         'cache_write_tokens' => 'integer',

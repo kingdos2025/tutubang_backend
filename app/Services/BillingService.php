@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
- * AI 用量计费：后台最终收费价 → 预授权（冻结）→ 按真实用量结算。
+ * AI 用量计费：后台最终收费价 → 调用前预计敞口校验（不冻结余额）→ 按真实用量从可用积分/小额透支结算。
  *
  * 口径：
  *  - US$1 = 10,000 点；1 点 = 1 钻石 = 1 金币的消费购买力；
@@ -332,7 +332,7 @@ class BillingService
             $inputEstimate,
             $maxOutputTokens,
         );
-        // 只冻结正常请求的预计用量；超时罚金仅在真的超时结算时收取（不足部分走透支额度）。
+        // 只估算正常请求的预计用量；不冻结资金，超时罚金仅在真的超时结算时收取（不足部分走透支额度）。
         $holdPoints = max($this->minimumPoints(), $quote['rounded_points']);
 
         return $this->createHold($user, $price, $holdPoints, $purpose, $requestKey, $context, $snapshot, [
@@ -420,53 +420,27 @@ class BillingService
                 );
             }
 
-            // 尾部余额不足时：允许用可用余额 + 剩余小额透支额度覆盖本次预冻结；其他进行中的冻结额度也占用透支上限
+            // 不冻结任何金币/钻石/批次：只在途记录保存预计敞口，防止并发请求把透支额度用超
             $creditLimit = $this->overdraftLimitPoints();
-            $reservedCredit = (int) AiBillingRecord::query()
+            $activeExposure = 0;
+            $activeRows = AiBillingRecord::query()
                 ->where('user_id', $user->id)
                 ->where('status', 'held')
-                ->sum('held_credit_points');
-            $creditRoom = max(0, $creditLimit - (int) ($wallet->billing_debt ?? 0) - $reservedCredit);
+                ->get(['estimated_points', 'held_credit_points']);
+            foreach ($activeRows as $activeRow) {
+                // 新记录用 estimated_points；兼容旧版仍有冻结的 held_credit_points 在途记录
+                $activeExposure += max((int) $activeRow->estimated_points, (int) $activeRow->held_credit_points);
+            }
+            $creditRoom = max(0, $creditLimit - (int) ($wallet->billing_debt ?? 0) - $activeExposure);
             if ($availableTotal + $creditRoom < $points) {
                 $short = $points - $availableTotal - $creditRoom;
                 throw new BillingException(
-                    "可用积分不足：本次预计最多需冻结 {$points} 积分，当前可用 {$availableTotal} 积分，尾部最多可透支 {$creditRoom} 积分，还差 {$short} 积分。请充值或完成任务领取积分后再试。",
+                    "可用积分不足：本次预计最多需消耗 {$points} 积分，当前可用 {$availableTotal} 积分，剩余可透支额度 {$creditRoom} 积分，还差 {$short} 积分。请充值或完成任务领取积分后再试。",
                     402,
                 );
             }
 
-            $need = $points;
-            $allocations = [];
-            $coinHold = 0;
-            foreach ($lots as $lot) {
-                if ($need <= 0) {
-                    break;
-                }
-                $available = (int) $lot->remaining_amount - (int) $lot->locked_amount;
-                $available = (int) (floor($available / $step) * $step);
-                if ($available <= 0) {
-                    continue;
-                }
-                $take = min($need, $available);
-                $lot->locked_amount = (int) $lot->locked_amount + $take;
-                $lot->save();
-                $allocations[] = ['lot_id' => $lot->id, 'amount' => $take];
-                $coinHold += $take;
-                $need -= $take;
-            }
-
-            $diamondHold = min($need, $diamondAvailable);
-            $need -= $diamondHold;
-            $creditHold = max(0, $need);
-
-            if ($coinHold > 0) {
-                $wallet->locked_coins = (int) $wallet->locked_coins + $coinHold;
-            }
-            if ($diamondHold > 0) {
-                $wallet->locked_diamonds = (int) $wallet->locked_diamonds + $diamondHold;
-            }
-            $wallet->save();
-
+            // 仅创建待结算审计记录：不写 locked_coins / locked_diamonds / CoinLot.locked_amount，不扣任何余额
             return AiBillingRecord::create(array_merge([
                 'user_id' => $user->id,
                 'tenant_id' => $user->tenant_id ? (int) $user->tenant_id : null,
@@ -482,11 +456,12 @@ class BillingService
                 'voice_generation_id' => $context['voice_generation_id'] ?? null,
                 'request_key' => $requestKey,
                 'status' => 'held',
+                'estimated_points' => $points,
                 'pricing_snapshot' => $snapshot,
-                'held_coins' => $coinHold,
-                'held_diamonds' => $diamondHold,
-                'held_credit_points' => $creditHold,
-                'hold_allocations' => $allocations,
+                'held_coins' => 0,
+                'held_diamonds' => 0,
+                'held_credit_points' => 0,
+                'hold_allocations' => [],
                 'held_at' => now(),
                 'hold_expires_at' => now()->addMinutes(max(1, (int) config('billing.hold_ttl_minutes', 10))),
             ], $initialFields));
@@ -777,7 +752,8 @@ class BillingService
                     ->where('user_id', $user->id)
                     ->where('status', 'held')
                     ->where('id', '!=', $record->id)
-                    ->sum('held_credit_points');
+                    ->get(['estimated_points', 'held_credit_points'])
+                    ->sum(fn (AiBillingRecord $other): int => max((int) $other->estimated_points, (int) $other->held_credit_points));
                 $creditRoom = max(0, $creditLimit - (int) ($wallet->billing_debt ?? 0) - $reservedOthers);
                 $overdraftUsed = min($left, $creditRoom);
                 $left -= $overdraftUsed;
@@ -835,7 +811,7 @@ class BillingService
             'settled_at' => now(),
         ]))->save();
 
-        // 预授权释放后如果有正好过期的金币余量，立刻核销，避免过期金币可再次被扣。
+        // 结算完成后如果有正好过期的金币余量，立刻核销，避免过期金币可再次被扣。
         $this->wallet->expireCoinsLocked($user, $wallet);
 
         return $record->fresh();
