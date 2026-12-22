@@ -76,7 +76,7 @@ class BillingService
 
     public function overdraftLimitPoints(): int
     {
-        return max(0, (int) config('billing.overdraft_limit_points', 2000));
+        return max(0, (int) config('billing.overdraft_limit_points', 500));
     }
 
     public function roundPoints(float $rawPoints): int
