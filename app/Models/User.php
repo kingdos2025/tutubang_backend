@@ -18,6 +18,7 @@ use Laravel\Sanctum\HasApiTokens;
     'name', 'email', 'password', 'tenant_id', 'phone', 'avatar',
     'invite_code', 'invited_by', 'role', 'status', 'level', 'level_name',
     'level_progress', 'diamonds', 'coins', 'vip_until', 'preferences', 'last_login_at',
+    'email_verified_at',
 ])]
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable

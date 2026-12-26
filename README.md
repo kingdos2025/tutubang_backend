@@ -76,3 +76,12 @@ Hostinger 托管站点自动同步仓库。
 - 注意事项：正常用户只能看到公开 / 默认 / 自己的预设与公开 / 自己的世界书（生产预设均私密非默认、世界书为 0，故用户端下拉为空属权限正常）；任务表暂无 `publish_card` 任务记录，发布动作已接线，需后台新增任务后显示。AI 生图 / TTS 尚未扣费或限额。
 - 多人设（2026-12-20）：`users.preferences.personas`（最多 20 个，`[{id,name,description}]`）+ `active_persona_id`（新会话默认）；`chat_sessions.context.persona_id` 保存当前对话选择，会话间互不影响；`persona_name/persona_description` 保留为默认人设兼容镜像，旧单人人设自动识别为 `legacy-default`；`PersonaService` 负责校验 / 解析，`PromptAssemblyService` 与开场白变量使用会话人设按需回退默认或账号昵称。接口通过 `PUT /preferences`、`POST /chats`、`PATCH /chats/{id}`、`GET /chat/options` 读写。
 - 完整用户链路、后台配置与实测记录见前端仓库文档 `docs/USER_FLOW.md`（`xiangcaoai`）。
+
+## 邮箱注册验证码（2026-12-26）
+
+- 注册改为邮箱验证码校验：`POST /api/v1/auth/register/code`（无需登录，body `{ email }`）发送 6 位数字验证码；`POST /api/v1/auth/register` 新增必填 `code`，校验通过才创建账号并写入 `email_verified_at`。
+- 验证码表 `registration_verification_codes`（迁移 `2026_12_26_000001_create_registration_verification_codes_table.php`），只存 HMAC-SHA256 摘要；默认 10 分钟有效、60 秒内不可重发、最多输错 5 次；重发后旧验证码立即失效。
+- 防刷：同一邮箱每天最多 10 次、同一 IP 每小时最多 20 次；邮件发送失败会删除本次验证码、不占冷却与次数，用户可立即重试。
+- 邮件同步发送，不依赖队列 worker：`App\Services\RegistrationVerificationService`、`App\Mail\RegistrationVerificationCode`、`resources/views/emails/registration-verification-code*.blade.php`。
+- **生产必须配置真实 SMTP**：当前线上 `.env` 仍为 `MAIL_MAILER=log`，发送接口会明确返回 503「邮件服务尚未配置」，不会假成功。配置 `MAIL_MAILER`、`MAIL_SCHEME`、`MAIL_HOST`、`MAIL_PORT`、`MAIL_USERNAME`、`MAIL_PASSWORD`、`MAIL_FROM_ADDRESS`、`MAIL_FROM_NAME` 后即可发信（示例见 `.env.example`）。
+- 本地联调可在 `.env` 设置 `REGISTRATION_ALLOW_LOG_MAILER=true`，让验证码写入 `storage/logs/laravel.log`（生产保持 `false`）。

@@ -53,6 +53,7 @@ $deployKeyValid = function (Request $request): bool {
 
 Route::prefix('v1')->group(function () use ($deployKeyValid): void {
     Route::prefix('auth')->group(function (): void {
+        Route::post('register/code', [AuthController::class, 'sendRegisterCode']);
         Route::post('register', [AuthController::class, 'register']);
         Route::post('login', [AuthController::class, 'login']);
 

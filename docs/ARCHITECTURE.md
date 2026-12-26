@@ -107,7 +107,7 @@ xiangcaoai (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
 
 | 分组 | 主要端点 |
 | --- | --- |
-| 认证 | `POST /api/v1/auth/register`、`/login`、`/logout`、`GET /me`、`GET /tenants` |
+| 认证 | `POST /api/v1/auth/register/code`（发送注册邮箱验证码）、`POST /api/v1/auth/register`（必填 `code`）、`/login`、`/logout`、`GET /me`、`GET /tenants` |
 | 角色卡 | `/api/v1/characters` CRUD、`POST /characters/import`、`POST /characters/{id}/publish`、`GET /tags` |
 | 世界书 | `/api/v1/world-books` CRUD、`GET/POST/PUT/DELETE /world-books/{id}/entries[/{entry}]` |
 | 管理配置 | `/api/v1/admin/api-connections[/{id}/test]`、`/admin/presets`、`/admin/prompts`、`/admin/plugins[/{id}/toggle|settings]`、`/admin/payment-channels`、`/admin/tags`、`/admin/admin-tasks`、`/admin/users`、`POST /admin/notifications` |
