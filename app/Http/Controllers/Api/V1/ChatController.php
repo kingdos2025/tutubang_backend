@@ -116,8 +116,10 @@ class ChatController extends ApiController
         $tenantId = $this->tenantId();
 
         return ApiConnection::query()
+            ->with('apiProvider')
             ->where('model_type', ApiConnection::TYPE_CHAT)
             ->where('status', 'active')
+            ->withActiveProvider()
             ->where(function ($query) use ($tenantId): void {
                 $query->whereNull('tenant_id');
                 if ($tenantId !== null) {
@@ -207,8 +209,10 @@ class ChatController extends ApiController
             return null;
         }
         $connection = ApiConnection::query()
+            ->with('apiProvider')
             ->where('model_type', ApiConnection::TYPE_CHAT)
             ->where('status', 'active')
+            ->withActiveProvider()
             ->find($id);
         $user = $this->user();
         if (! $connection) {
@@ -685,6 +689,7 @@ class ChatController extends ApiController
             $connection = $session->connection;
             $tenantId = $this->tenantId();
             if ($connection
+                && $connection->apiProvider?->status === 'active'
                 && $connection->model_type === ApiConnection::TYPE_CHAT
                 && $connection->status === 'active'
                 && ($connection->tenant_id === null || $this->user()?->isSuperAdmin() || (int) $connection->tenant_id === (int) $tenantId)) {

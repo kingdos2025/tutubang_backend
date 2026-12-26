@@ -442,12 +442,21 @@ class CharacterTaxonomyService
     protected function chatConnection(): ?ApiConnection
     {
         return ApiConnection::query()
+            ->with('apiProvider')
             ->where('model_type', ApiConnection::TYPE_CHAT)
             ->where('status', 'active')
-            ->whereNotNull('base_url')
-            ->where('base_url', '!=', '')
-            ->whereNotNull('api_key_encrypted')
-            ->where('api_key_encrypted', '!=', '')
+            ->withActiveProvider()
+            ->whereHas('apiProvider', function ($provider): void {
+                $provider->whereNotNull('api_key_encrypted')
+                    ->where('api_key_encrypted', '!=', '')
+                    ->where(function ($url): void {
+                        $url->where(function ($chat): void {
+                            $chat->whereNotNull('chat_base_url')->where('chat_base_url', '!=', '');
+                        })->orWhere(function ($base): void {
+                            $base->whereNotNull('base_url')->where('base_url', '!=', '');
+                        });
+                    });
+            })
             ->orderBy('priority')
             ->orderBy('id')
             ->first();

@@ -64,8 +64,10 @@ class MessageCreationService
     public function activeConnection(string $type, ?int $tenantId): ?ApiConnection
     {
         return ApiConnection::query()
+            ->with('apiProvider')
             ->where('model_type', $type)
             ->where('status', 'active')
+            ->withActiveProvider()
             ->where(function ($query) use ($tenantId): void {
                 $query->whereNull('tenant_id');
                 if ($tenantId !== null) {
@@ -909,6 +911,7 @@ PROMPT;
     {
         $bound = $session->connection;
         if ($bound
+            && $bound->apiProvider?->status === 'active'
             && $bound->model_type === ApiConnection::TYPE_CHAT
             && $bound->status === 'active'
             && ($bound->tenant_id === null || ($tenantId !== null && (int) $bound->tenant_id === $tenantId))) {

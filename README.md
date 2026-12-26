@@ -59,6 +59,13 @@ The Laravel framework is open-sourced software licensed under the [MIT license](
 
 # tutubang_backend
 
+## AI 服务商与模型管理结构（2026-12-26）
+
+- `api_providers`：独立存储服务商名称、接口驱动、根地址/分类型 Base URL、API Key（Laravel encrypted cast）、连通状态。后台 `GET/POST/PUT/DELETE /api/v1/admin/api-providers` 管理，API Key 只写不回显。
+- `api_provider_models`：服务商模型目录，`model_type` 严格区分 `chat` / `image` / `tts`。`GET /api/v1/admin/api-providers/{id}/models?model_type=chat|image|tts` 必须指定类型；`PUT .../models/{type}` 更新该类型目录。
+- `api_connections`：已添加到平台的模型条目，只保存 `api_provider_id`、`model_type`、`default_model`、收费价与启停状态。新增时必须选择服务商，并只能从该服务商对应类型的模型目录中选择；同一服务商内不可重复添加。
+- 运行时会话/计费仍沿用 `api_connections.id` 及旧类名，服务商密钥与 Base URL 由 `ApiConnection` 的只读访问器从 `ApiProvider` 读取，历史数据由迁移 `2026_12_26_120000_split_api_providers_and_model_catalog` 自动回填。
+
 Hostinger 托管站点自动同步仓库。
 - 站点：able-lightslategray-grasshopper-79.hostingersite.com
 - 部署分支：main，源目录 ./，根目录 public_html

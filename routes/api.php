@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\V1\Admin\CharacterPlayGuideController as AdminChara
 use App\Http\Controllers\Api\V1\AdminAuditLogController;
 use App\Http\Controllers\Api\V1\AdminTaskController;
 use App\Http\Controllers\Api\V1\ApiConnectionController;
+use App\Http\Controllers\Api\V1\ApiProviderController;
 use App\Http\Controllers\Api\V1\AmbassadorController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CharacterController;
@@ -191,6 +192,13 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
                 ]);
             });
 
+            // AI 服务商账户（Base URL / 加密 API Key）与按 chat / image / tts 分型的模型目录。
+            Route::apiResource('api-providers', ApiProviderController::class);
+            Route::post('api-providers/{api_provider}/test', [ApiProviderController::class, 'test']);
+            Route::get('api-providers/{api_provider}/models', [ApiProviderController::class, 'models']);
+            Route::put('api-providers/{api_provider}/models/{model_type}', [ApiProviderController::class, 'syncModels']);
+
+            // 已添加到平台的模型条目（仅保存类型、上游模型 ID、售价与启停）。
             Route::apiResource('api-connections', ApiConnectionController::class);
             Route::post('api-connections/{api_connection}/test', [ApiConnectionController::class, 'test']);
             Route::get('billing-records', [AdminBillingRecordController::class, 'index']);

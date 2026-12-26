@@ -3,6 +3,8 @@
 namespace Database\Seeders;
 
 use App\Models\ApiConnection;
+use App\Models\ApiProvider;
+use App\Models\ApiProviderModel;
 use App\Models\Character;
 use App\Models\Tag;
 use App\Models\Tenant;
@@ -187,30 +189,50 @@ class XiangcaoContentSeeder extends Seeder
             Tag::whereKey($id)->update(['usage_count' => $count]);
         }
 
-        // 对话模型连接：MiniMax（OpenAI 兼容接口）。密钥只存在服务端，encrypted cast 落库。
+        // 服务商凭据与模型条目分离：密钥只存在 api_providers，模型只引用服务商和目录模型。
         $miniKey = trim((string) config('services.minimax.api_key', ''));
         if ($miniKey !== '') {
+            $mediaBase = rtrim((string) config('services.minimax.media_base_url', 'https://api.minimaxi.com'), '/');
+            $provider = ApiProvider::updateOrCreate(
+                ['tenant_id' => null, 'name' => 'MiniMax'],
+                [
+                    'driver' => ApiProvider::DRIVER_MINIMAX,
+                    'base_url' => 'https://api.minimaxi.com',
+                    'chat_base_url' => rtrim((string) config('services.minimax.base_url', 'https://api.minimaxi.com/v1'), '/'),
+                    'image_base_url' => $mediaBase,
+                    'tts_base_url' => $mediaBase,
+                    'api_key_encrypted' => $miniKey,
+                    'status' => 'active',
+                ],
+            );
+            foreach ([
+                'chat' => ['MiniMax-M3.1-Flash', 'DeepSeek-Flash'],
+                'image' => ['image-01', 'image-01-live'],
+                'tts' => ['speech-2.8-hd', 'speech-2.8-turbo', 'speech-2.6-hd', 'speech-2.6-turbo', 'speech-02-hd', 'speech-02-turbo'],
+            ] as $type => $ids) {
+                foreach ($ids as $index => $id) {
+                    ApiProviderModel::firstOrCreate(
+                        ['api_provider_id' => $provider->id, 'model_type' => $type, 'model_id' => $id],
+                        ['label' => $id, 'is_available' => true, 'sort_order' => $index],
+                    );
+                }
+            }
             ApiConnection::updateOrCreate(
                 ['tenant_id' => null, 'name' => 'MiniMax 对话'],
                 [
-                    'provider' => 'minimax',
+                    'api_provider_id' => $provider->id,
                     'model_type' => 'chat',
-                    'base_url' => rtrim((string) config('services.minimax.base_url', 'https://api.minimaxi.com/v1'), '/'),
                     'default_model' => (string) config('services.minimax.model', 'MiniMax-M3.1-Flash'),
-                    'api_key_encrypted' => $miniKey,
                     'status' => 'active',
                     'priority' => 0,
                 ],
             );
-            $mediaBase = rtrim((string) config('services.minimax.media_base_url', 'https://api.minimaxi.com'), '/');
             ApiConnection::updateOrCreate(
                 ['tenant_id' => null, 'name' => 'MiniMax 生图'],
                 [
-                    'provider' => 'minimax',
+                    'api_provider_id' => $provider->id,
                     'model_type' => 'image',
-                    'base_url' => $mediaBase,
                     'default_model' => 'image-01',
-                    'api_key_encrypted' => $miniKey,
                     'status' => 'active',
                     'priority' => 0,
                 ],
@@ -218,11 +240,9 @@ class XiangcaoContentSeeder extends Seeder
             ApiConnection::updateOrCreate(
                 ['tenant_id' => null, 'name' => 'MiniMax 语音'],
                 [
-                    'provider' => 'minimax',
+                    'api_provider_id' => $provider->id,
                     'model_type' => 'tts',
-                    'base_url' => $mediaBase,
                     'default_model' => 'speech-2.8-hd',
-                    'api_key_encrypted' => $miniKey,
                     'status' => 'active',
                     'priority' => 0,
                 ],

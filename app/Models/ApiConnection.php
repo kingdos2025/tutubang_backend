@@ -3,10 +3,17 @@
 namespace App\Models;
 
 use App\Models\Concerns\BelongsToTenant;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use Illuminate\Validation\ValidationException;
 
+/**
+ * 可被用户选择的模型条目（沿用 api_connections 表与类名，兼容历史外键）。
+ *
+ * 服务商账户、API Key、各类型的 Base URL 已迁移到 api_providers；
+ * 这里只保留具体模型的类型、上游模型 ID、售价与启停状态。
+ */
 class ApiConnection extends Model
 {
     use BelongsToTenant;
@@ -28,10 +35,7 @@ class ApiConnection extends Model
 
     public const PROVIDER_OPENCODE = 'opencode';
 
-    /** 生图 / TTS 管理台目前仅开放 MiniMax 多模态接口 */
-    public const MEDIA_PROVIDERS = [
-        self::PROVIDER_MINIMAX,
-    ];
+    public const PROVIDER_RBQ = 'rbq';
 
     public const MINIMAX_MEDIA_BASE_URL = 'https://api.minimaxi.com';
 
@@ -39,10 +43,6 @@ class ApiConnection extends Model
 
     public const TTS_DEFAULT_MODEL = 'speech-2.8-hd';
 
-    /**
-     * OpenCode Console 的 OpenAI 兼容网关（Chat Completions 根地址）。
-     * 注意：OpenCode 的免费模型仅限其官方客户端调用，外部应用需使用可用的付费模型。
-     */
     public const OPENCODE_BASE_URL = 'https://opencode.ai/inference/openai/v1';
 
     public const OPENCODE_DEFAULT_MODEL = 'minimax-m3';
@@ -51,6 +51,11 @@ class ApiConnection extends Model
 
     protected $guarded = [];
 
+    protected $hidden = [
+        'api_key_encrypted',
+        'proxy_password_encrypted',
+    ];
+
     protected $attributes = [
         'model_type' => self::TYPE_CHAT,
         'unit_seconds' => 1,
@@ -58,12 +63,6 @@ class ApiConnection extends Model
     ];
 
     protected $casts = [
-        'headers' => 'array',
-        'options' => 'array',
-        'reverse_proxy' => 'bool',
-        'api_key_encrypted' => 'encrypted',
-        'proxy_password_encrypted' => 'encrypted',
-        'last_tested_at' => 'datetime',
         'input_price' => 'float',
         'output_price' => 'float',
         'cache_read_price' => 'float',
@@ -75,44 +74,7 @@ class ApiConnection extends Model
 
     protected static function booted(): void
     {
-        static::saving(function (ApiConnection $connection): void {
-            $type = $connection->model_type ?: self::TYPE_CHAT;
-            $connection->model_type = $type;
-
-            if (in_array($type, [self::TYPE_IMAGE, self::TYPE_TTS], true)) {
-                if (! in_array($connection->provider, self::MEDIA_PROVIDERS, true)) {
-                    throw ValidationException::withMessages([
-                        'provider' => ['生图模型和 TTS 模型当前仅支持 MiniMax 服务商。'],
-                    ]);
-                }
-
-                if (blank($connection->base_url)) {
-                    $connection->base_url = self::MINIMAX_MEDIA_BASE_URL;
-                }
-
-                if (blank($connection->default_model)) {
-                    $connection->default_model = $type === self::TYPE_IMAGE
-                        ? self::IMAGE_DEFAULT_MODEL
-                        : self::TTS_DEFAULT_MODEL;
-                }
-
-                return;
-            }
-
-            if ($connection->provider !== self::PROVIDER_OPENCODE) {
-                return;
-            }
-
-            if (blank($connection->base_url)) {
-                $connection->base_url = self::OPENCODE_BASE_URL;
-            }
-
-            if (blank($connection->default_model)) {
-                $connection->default_model = self::OPENCODE_DEFAULT_MODEL;
-            }
-        });
-
-        // 模型价格直接挂在模型连接（对话 / 生图 / TTS）上；保存后同步到结算价格表
+        // 模型价格直接挂在模型条目上；保存后同步到结算价格表。
         static::saved(function (ApiConnection $connection): void {
             AiModelPrice::syncFromConnection($connection);
         });
@@ -122,9 +84,23 @@ class ApiConnection extends Model
         });
     }
 
-    public function scopeOfType($query, string $type)
+    /** 所属服务商账户（Base URL、API Key、协议适配器均从这里读取）。 */
+    public function apiProvider(): BelongsTo
+    {
+        return $this->belongsTo(ApiProvider::class, 'api_provider_id');
+    }
+
+    public function scopeOfType(Builder $query, string $type): Builder
     {
         return $query->where('model_type', $type);
+    }
+
+    /** 仅返回所属服务商也在启用的模型条目。 */
+    public function scopeWithActiveProvider(Builder $query): Builder
+    {
+        return $query->whereHas('apiProvider', function (Builder $provider): void {
+            $provider->where('status', 'active');
+        });
     }
 
     public function creator()
@@ -135,5 +111,66 @@ class ApiConnection extends Model
     public function presets()
     {
         return $this->hasMany(ModelPreset::class);
+    }
+
+    /* ------------------------------------------------------------------
+     * 只读兼容访问器：历史调用点仍可读取 $model->provider / base_url /
+     * api_key_encrypted 等，但实际数据只存在 api_providers。
+     * ------------------------------------------------------------------ */
+
+    public function getProviderAttribute(): ?string
+    {
+        return $this->apiProvider?->driver;
+    }
+
+    public function getProviderNameAttribute(): ?string
+    {
+        return $this->apiProvider?->name;
+    }
+
+    public function getBaseUrlAttribute(): ?string
+    {
+        return $this->apiProvider?->baseUrlFor((string) ($this->model_type ?: self::TYPE_CHAT));
+    }
+
+    public function getApiKeyEncryptedAttribute(): string
+    {
+        // ApiProvider 的 encrypted cast 在这里已解密；仅用于服务端发往上游。
+        return trim((string) ($this->apiProvider?->api_key_encrypted ?? ''));
+    }
+
+    public function getHeadersAttribute(): ?array
+    {
+        return $this->apiProvider?->headers;
+    }
+
+    public function getOptionsAttribute(): ?array
+    {
+        return $this->apiProvider?->options;
+    }
+
+    public function getOrganizationIdAttribute(): ?string
+    {
+        return $this->apiProvider?->organization_id;
+    }
+
+    public function getReverseProxyAttribute(): bool
+    {
+        return (bool) ($this->apiProvider?->reverse_proxy ?? false);
+    }
+
+    public function getProxyPasswordEncryptedAttribute(): ?string
+    {
+        return $this->apiProvider?->proxy_password_encrypted;
+    }
+
+    public function getLastTestedAtAttribute()
+    {
+        return $this->apiProvider?->last_tested_at;
+    }
+
+    public function getTestErrorAttribute(): ?string
+    {
+        return $this->apiProvider?->test_error;
     }
 }

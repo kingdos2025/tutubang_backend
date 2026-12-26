@@ -32,11 +32,15 @@ xiangcaoai (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
 | PNG 内嵌 `chara`/`ccv3` tEXt chunk | 导入解析器（后续实现） | 解析后写入 `characters`，图片存入对象存储 |
 | worldinfo JSON (`entries`) | `world_books` + `world_book_entries` | key/keysecondary/constant/selective/depth/sticky/cooldown/probability/group 等字段一一对应 |
 | OpenAI Settings / Preset | `model_presets` + `prompt_templates` | temperature/top_p/top_k/min_p/repetition_penalty/prompts/prompt_order |
-| `secrets.json` / `proxies` | `api_connections` | provider/base_url/model/api_key_encrypted/reverse_proxy |
+| `secrets.json` / `proxies` | `api_providers` | 服务商账户：driver / base_url / 各类型 Base URL / api_key_encrypted / reverse_proxy |
+| 服务商可选模型目录 | `api_provider_models` | provider_id / model_type(chat,image,tts) / model_id / label / metadata |
+| 平台在售模型 / 价格 | `api_connections` | 只保存 model_type / default_model / 售价 / 启停，通过 api_provider_id 引用服务商；保留旧表名和旧外键名兼容会话、预设、计费记录 |
 | extensions | `plugins` + `plugin_settings` | 租户级与用户级配置分离 |
 | `swipes` / chat jsonl | `chat_messages.swipes` | 同一消息多版本，配合 `active_swipe` |
 
-`api_connections.model_type` 把模型连接分为三类：`chat`（对话模型，默认）、`image`（生图模型）、`tts`（TTS模型）；`/admin/api-connections?model_type=...` 按类型过滤，管理台分别提供「对话模型管理」「生图模型管理」「TTS模型管理」。
+**服务商与模型分离（2026-12-26）**：服务商资料、API Key、各类型 Base URL 只存 `api_providers`；服务商可供添加的上游模型存 `api_provider_models`，按 `model_type=chat|image|tts` 严格分型。新模型必须从所属服务商同类型的模型目录中选择，同一个服务商内不能重复添加同一模型；停用服务商会让其下所有模型立即对用户不可用。`api_connections` 沿用旧表名/外键，但只保存已添加的模型类型、上游模型 ID、售价与启停。
+
+`api_connections.model_type` 把模型分为三类：`chat`（对话模型，默认）、`image`（生图模型）、`tts`（TTS模型）；`/admin/api-connections?model_type=...` 和 `/admin/api-providers/{provider}/models?model_type=...` 都必须按类型读取，对话、生图、语音列表互不混用。管理台分别提供「服务商管理」「对话模型管理」「生图模型管理」「TTS模型管理」。
 
 - 对话模型：`provider` 可选 `openai / minimax / anthropic / gemini / opencode / custom`；预设与聊天只会绑定/选用 `chat` 连接。选择 `opencode` 时走 OpenCode Console 的 OpenAI 兼容网关 `https://opencode.ai/inference/openai/v1`（Chat Completions）：`base_url` 留空自动使用该地址，`default_model` 留空自动使用 `minimax-m3`。OpenCode 的免费模型只允许官方客户端调用，本站作为外部应用需配置可用的付费模型；OpenCode Go 套餐请把 `base_url` 改为 `https://opencode.ai/inference/go/openai/v1`。
 - 生图 / TTS模型：目前仅开放 `minimax`，`base_url` 留空默认 `https://api.minimaxi.com`，`default_model` 留空分别默认 `image-01` / `speech-2.8-hd`。AI 绘图、语音合成与聊天朗读优先使用对应类型中 `status=active` 且 `priority` 数值最小的连接（平台全局或当前租户）；没有启用连接时回退 `.env` 的 `MINIMAX_API_KEY` / `MINIMAX_MEDIA_BASE_URL`。
@@ -53,7 +57,9 @@ xiangcaoai (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
 ### 管理员配置域
 | 表 | 用途 |
 | --- | --- |
-| `api_connections` | 模型 API 连接与密钥（加密） |
+| `api_providers` | AI 服务商账户、接口驱动、各类型 Base URL、加密 API Key / 代理密码、连通状态 |
+| `api_provider_models` | 服务商提供的上游模型目录（chat / image / tts 分型，含可选元数据） |
+| `api_connections` | 已添加的模型条目：引用服务商与目录模型，保存售价、计费和启停 |
 | `model_presets` | 生成参数与提示词序列 |
 | `prompt_templates` | 可复用提示词模板 |
 | `plugins` / `plugin_settings` | 插件目录与租户/用户级设置 |
@@ -110,7 +116,7 @@ xiangcaoai (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
 | 认证 | `POST /api/v1/auth/register/code`（发送注册邮箱验证码）、`POST /api/v1/auth/register`（必填 `code`）、`/login`、`/logout`、`GET /me`、`GET /tenants` |
 | 角色卡 | `/api/v1/characters` CRUD、`POST /characters/import`、`POST /characters/{id}/publish`、`GET /tags` |
 | 世界书 | `/api/v1/world-books` CRUD、`GET/POST/PUT/DELETE /world-books/{id}/entries[/{entry}]` |
-| 管理配置 | `/api/v1/admin/api-connections[/{id}/test]`、`/admin/presets`、`/admin/prompts`、`/admin/plugins[/{id}/toggle|settings]`、`/admin/payment-channels`、`/admin/tags`、`/admin/admin-tasks`、`/admin/users`、`POST /admin/notifications` |
+| 管理配置 | `/api/v1/admin/api-providers[/{id}/test]`、`/admin/api-providers/{id}/models?model_type=...`、`PUT /admin/api-providers/{id}/models/{type}`、`/admin/api-connections`、`/admin/presets`、`/admin/prompts`、`/admin/plugins[/{id}/toggle|settings]`、`/admin/payment-channels`、`/admin/tags`、`/admin/admin-tasks`、`/admin/users`、`POST /admin/notifications` |
 | 对话 | `GET/POST /api/v1/chats`、`GET /chats/{id}`、`GET/POST /chats/{id}/messages`（POST 为 SSE）、`POST /chats/{id}/stop` |
 | 会员支付 | `/api/v1/membership-plans`、`/api/v1/orders`、`POST /orders/{id}/cancel`、`POST /api/v1/payments/callback`、`GET /wallet`、`GET /wallet/transactions`、`POST /wallet/adjust` |
 | 任务中心 | `GET /api/v1/tasks`、`GET /tasks/{id}/progress`、`POST /tasks/{id}/claim` |

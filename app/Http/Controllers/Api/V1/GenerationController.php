@@ -51,8 +51,10 @@ class GenerationController extends ApiController
         $tenantId = $this->tenantId();
 
         return ApiConnection::query()
+            ->with('apiProvider')
             ->where('model_type', $type)
             ->where('status', 'active')
+            ->withActiveProvider()
             ->where(function ($query) use ($tenantId): void {
                 $query->whereNull('tenant_id');
                 if ($tenantId !== null) {

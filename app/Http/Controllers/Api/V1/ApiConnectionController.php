@@ -5,18 +5,26 @@ namespace App\Http\Controllers\Api\V1;
 use App\Events\ResourceChanged;
 use App\Http\Resources\Api\V1\ApiConnectionResource;
 use App\Models\ApiConnection;
-use App\Services\MiniMaxMediaService;
+use App\Models\ApiProvider;
+use App\Models\ApiProviderModel;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 
+/**
+ * 已添加到平台的模型条目（按 chat / image / tts 分型，并维护售价与启停）。
+ *
+ * 服务商资料、API Key 与上游模型目录由 ApiProviderController 管理；
+ * 这里创建条目时必须从指定服务商的同类型模型目录中选择。
+ */
 class ApiConnectionController extends CrudController
 {
     protected string $model = ApiConnection::class;
 
     protected string $resource = ApiConnectionResource::class;
 
-    protected array $filters = ['status', 'provider', 'model_type'];
+    protected array $with = ['apiProvider'];
+
+    protected array $filters = ['status', 'model_type', 'api_provider_id'];
 
     protected array $searchable = ['name', 'default_model'];
 
@@ -24,18 +32,11 @@ class ApiConnectionController extends CrudController
     {
         $rules = [
             'name' => 'required|string|max:191',
-            'provider' => 'required|string|max:64|in:openai,minimax,anthropic,gemini,opencode,custom',
-            'model_type' => 'sometimes|required|string|in:chat,image,tts',
-            'base_url' => 'nullable|url|max:512',
-            'default_model' => 'nullable|string|max:128',
-            'api_key' => 'nullable|string',
-            'organization_id' => 'nullable|string|max:128',
-            'reverse_proxy' => 'nullable|boolean',
-            'proxy_password' => 'nullable|string',
-            'headers' => 'nullable|array',
-            'options' => 'nullable|array',
+            'api_provider_id' => 'required|integer',
+            'model_type' => 'required|string|in:chat,image,tts',
+            'default_model' => 'required|string|max:128',
             'status' => 'nullable|in:active,disabled,error',
-            'priority' => 'nullable|integer',
+            'priority' => 'nullable|integer|min:0',
             'input_price' => 'nullable|numeric|min:0|max:1000000',
             'output_price' => 'nullable|numeric|min:0|max:1000000',
             'cache_read_price' => 'nullable|numeric|min:0|max:1000000',
@@ -45,7 +46,7 @@ class ApiConnectionController extends CrudController
             'billing_enabled' => 'nullable|boolean',
         ];
         $this->storeRules = $rules;
-        $this->updateRules = collect($rules)->map(fn (string $r): string => 'sometimes|'.$r)->all();
+        $this->updateRules = collect($rules)->map(fn (string $rule): string => 'sometimes|'.$rule)->all();
     }
 
     protected function authorizeRead(): void
@@ -62,25 +63,53 @@ class ApiConnectionController extends CrudController
     {
         $data = parent::validated($action);
 
-        if ($action === 'store' && empty($data['model_type'])) {
-            $data['model_type'] = ApiConnection::TYPE_CHAT;
-        }
-        if (array_key_exists('api_key', $data)) {
-            $data['api_key_encrypted'] = $data['api_key'];
-            unset($data['api_key']);
-        }
-        if (array_key_exists('proxy_password', $data)) {
-            $data['proxy_password_encrypted'] = $data['proxy_password'];
-            unset($data['proxy_password']);
-        }
         if ($this->user()) {
             $data['created_by'] = $this->user()->id;
         }
 
-        // 计费字段挂在模型连接上：启用计费且连接处于启用状态时，必须填好该类型的收费价
         $id = $action === 'update' ? (int) request()->route('api_connection') : null;
         $existing = $id ? $this->query()->find($id) : null;
+        $providerId = (int) ($data['api_provider_id'] ?? $existing?->api_provider_id ?? 0);
         $type = (string) ($data['model_type'] ?? $existing?->model_type ?? ApiConnection::TYPE_CHAT);
+        $model = trim((string) ($data['default_model'] ?? $existing?->default_model ?? ''));
+
+        $provider = $providerId > 0 ? ApiProvider::query()->find($providerId) : null;
+        if (! $provider) {
+            throw ValidationException::withMessages(['api_provider_id' => ['请选择存在的服务商']]);
+        }
+        if ($model === '') {
+            throw ValidationException::withMessages(['default_model' => ['请选择要添加的模型']]);
+        }
+
+        $sameSelection = $existing
+            && (int) $existing->api_provider_id === $providerId
+            && $existing->model_type === $type
+            && $existing->default_model === $model;
+
+        if (! $sameSelection) {
+            $offered = ApiProviderModel::query()
+                ->where('api_provider_id', $providerId)
+                ->where('model_type', $type)
+                ->where('model_id', $model)
+                ->where('is_available', true)
+                ->exists();
+            if (! $offered) {
+                throw ValidationException::withMessages([
+                    'default_model' => ['所选模型不在该服务商提供的'.self::typeLabel($type).'模型列表中，请从服务商模型列表中选择'],
+                ]);
+            }
+
+            $duplicate = ApiConnection::query()
+                ->where('api_provider_id', $providerId)
+                ->where('model_type', $type)
+                ->where('default_model', $model)
+                ->when($id, fn ($query) => $query->where('id', '!=', $id))
+                ->exists();
+            if ($duplicate) {
+                throw ValidationException::withMessages(['default_model' => ['该服务商的这个模型已经添加过了']]);
+            }
+        }
+
         $status = (string) ($data['status'] ?? $existing?->status ?? 'active');
         $billingEnabled = array_key_exists('billing_enabled', $data)
             ? (bool) $data['billing_enabled']
@@ -89,34 +118,29 @@ class ApiConnectionController extends CrudController
 
         if ($billingEnabled && $status === 'active') {
             if ($type === ApiConnection::TYPE_CHAT) {
-                $input = $pick('input_price');
-                $output = $pick('output_price');
-                if (! is_numeric($input) || (float) $input <= 0) {
+                if (! is_numeric($pick('input_price')) || (float) $pick('input_price') <= 0) {
                     throw ValidationException::withMessages([
                         'input_price' => ['启用计费的对话模型必须填写大于 0 的输入收费价（USD / 百万 tokens）'],
                     ]);
                 }
-                if (! is_numeric($output) || (float) $output <= 0) {
+                if (! is_numeric($pick('output_price')) || (float) $pick('output_price') <= 0) {
                     throw ValidationException::withMessages([
                         'output_price' => ['启用计费的对话模型必须填写大于 0 的输出收费价（USD / 百万 tokens）'],
                     ]);
                 }
             } elseif ($type === ApiConnection::TYPE_IMAGE) {
-                $unitPrice = $pick('unit_price');
-                if (! is_numeric($unitPrice) || (float) $unitPrice <= 0) {
+                if (! is_numeric($pick('unit_price')) || (float) $pick('unit_price') <= 0) {
                     throw ValidationException::withMessages([
                         'unit_price' => ['启用计费的生图模型必须填写大于 0 的每张收费价（USD / 张）'],
                     ]);
                 }
             } else {
-                $unitPrice = $pick('unit_price');
-                $unitSeconds = $pick('unit_seconds');
-                if (! is_numeric($unitPrice) || (float) $unitPrice <= 0) {
+                if (! is_numeric($pick('unit_price')) || (float) $pick('unit_price') <= 0) {
                     throw ValidationException::withMessages([
                         'unit_price' => ['启用计费的 TTS 模型必须填写大于 0 的该时长收费价（USD）'],
                     ]);
                 }
-                if (! is_numeric($unitSeconds) || (int) $unitSeconds < 1) {
+                if (! is_numeric($pick('unit_seconds')) || (int) $pick('unit_seconds') < 1) {
                     throw ValidationException::withMessages([
                         'unit_seconds' => ['请填写大于等于 1 的计费时长（秒）'],
                     ]);
@@ -135,70 +159,37 @@ class ApiConnectionController extends CrudController
             payload: [
                 'id' => $model->id,
                 'name' => $model->name,
+                'api_provider_id' => $model->api_provider_id,
                 'provider' => $model->provider,
                 'model_type' => $model->model_type,
+                'default_model' => $model->default_model,
             ],
             tenantId: $model->tenant_id ? (int) $model->tenant_id : null,
             userId: $this->user()?->id,
         ));
         $this->audit('api_connection.'.$action, 'api_connection', $model->id, [
             'name' => $model->name,
+            'api_provider_id' => $model->api_provider_id,
             'model_type' => $model->model_type,
+            'default_model' => $model->default_model,
         ]);
     }
 
+    /** 兼容旧入口：测试实际使用的是模型所属服务商的凭据与接口。 */
     public function test(int $id): JsonResponse
     {
         $this->requireAdmin();
         $connection = $this->query()->findOrFail($id);
-        $base = rtrim((string) $connection->base_url, '/');
 
-        if (! $base) {
-            return $this->fail('未配置 base_url', 422);
-        }
+        return app(ApiProviderController::class)->test((int) $connection->api_provider_id);
+    }
 
-        try {
-            $isMedia = in_array($connection->model_type, [ApiConnection::TYPE_IMAGE, ApiConnection::TYPE_TTS], true);
-            $token = trim((string) $connection->api_key_encrypted);
-            if ($isMedia && $token === '') {
-                // 生图 / TTS 模型连接可留空密钥，沿用服务端 .env 的 MINIMAX_API_KEY
-                $token = trim((string) config('services.minimax.api_key', ''));
-            }
-            if ($token === '') {
-                return $this->fail('未配置 API Key（连接与服务端 MINIMAX_API_KEY 均为空）', 422);
-            }
-            $request = Http::withToken($token)->timeout(15);
-
-            if ($isMedia) {
-                if ($ca = MiniMaxMediaService::caBundle()) {
-                    $request = $request->withOptions(['verify' => $ca]);
-                }
-                // MiniMax 多模态接口根地址不带 /v1；用模型列表做低成本鉴权与连通性检查。
-                $base = rtrim((string) preg_replace('#/v1$#i', '', $base), '/');
-                $response = $request->acceptJson()->get($base.'/v1/models');
-            } else {
-                $response = $request->post($base.'/chat/completions', [
-                    'model' => $connection->default_model ?: 'gpt-4o-mini',
-                    'messages' => [['role' => 'user', 'content' => 'ping']],
-                    'max_tokens' => 1,
-                ]);
-            }
-            $ok = $response->successful();
-            $connection->forceFill([
-                'last_tested_at' => now(),
-                'status' => $ok ? 'active' : 'error',
-                'test_error' => $ok ? null : substr($response->body(), 0, 500),
-            ])->save();
-
-            return $this->success(['ok' => $ok, 'status' => $response->status()], $ok ? '连接正常' : '连接失败', $ok ? 200 : 422);
-        } catch (\Throwable $e) {
-            $connection->forceFill([
-                'last_tested_at' => now(),
-                'status' => 'error',
-                'test_error' => substr($e->getMessage(), 0, 500),
-            ])->save();
-
-            return $this->fail('连接异常: '.$e->getMessage(), 422);
-        }
+    protected static function typeLabel(string $type): string
+    {
+        return match ($type) {
+            ApiConnection::TYPE_IMAGE => '生图',
+            ApiConnection::TYPE_TTS => '语音',
+            default => '对话',
+        };
     }
 }

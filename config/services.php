@@ -37,7 +37,7 @@ return [
 
     /*
     | 对话模型上游（MiniMax Open Platform，OpenAI 兼容 /v1/chat/completions）
-    | 密钥只存在服务端 .env 与 api_connections 的加密列，绝不下发前端。
+    | 后台配置的密钥只存在服务端 api_providers 的加密列（或 .env 兜底），绝不下发前端。
     */
     'minimax' => [
         'api_key' => env('MINIMAX_API_KEY'),

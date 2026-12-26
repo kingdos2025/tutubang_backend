@@ -3,6 +3,8 @@
 namespace Database\Seeders;
 
 use App\Models\ApiConnection;
+use App\Models\ApiProvider;
+use App\Models\ApiProviderModel;
 use App\Models\MembershipPlan;
 use App\Models\Task;
 use App\Models\Tenant;
@@ -80,12 +82,24 @@ class DatabaseSeeder extends Seeder
             );
         }
 
+        $openai = ApiProvider::firstOrCreate(
+            ['tenant_id' => null, 'name' => 'OpenAI（默认）'],
+            [
+                'driver' => ApiProvider::DRIVER_OPENAI,
+                'base_url' => 'https://api.openai.com/v1',
+                'chat_base_url' => 'https://api.openai.com/v1',
+                'status' => 'disabled',
+            ],
+        );
+        ApiProviderModel::firstOrCreate(
+            ['api_provider_id' => $openai->id, 'model_type' => 'chat', 'model_id' => 'gpt-4o-mini'],
+            ['label' => 'GPT-4o mini', 'is_available' => true, 'sort_order' => 0],
+        );
         ApiConnection::firstOrCreate(
             ['tenant_id' => null, 'name' => '默认 OpenAI 连接'],
             [
-                'provider' => 'openai',
+                'api_provider_id' => $openai->id,
                 'model_type' => 'chat',
-                'base_url' => 'https://api.openai.com/v1',
                 'default_model' => 'gpt-4o-mini',
                 'status' => 'disabled',
                 'priority' => 100,
