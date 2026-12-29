@@ -117,7 +117,10 @@ class MessageCreationController extends ApiController
 
     protected function session(int $chat): ChatSession
     {
-        return $this->scopedQuery(ChatSession::class, true)->findOrFail($chat);
+        // 消息级 AI 创作会把费用记到会话所有者，普通对话接口必须拒绝管理员操作他人会话。
+        return $this->scopedQuery(ChatSession::class, true)
+            ->where('user_id', $this->user()->id)
+            ->findOrFail($chat);
     }
 
     protected function assistantMessage(ChatSession $session, int $message): ChatMessage

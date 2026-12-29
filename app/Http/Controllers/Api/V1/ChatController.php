@@ -33,7 +33,10 @@ class ChatController extends ApiController
 {
     protected function query()
     {
+        // 对话页只操作登录者自己的会话。管理员查看他人会话请走 admin/chats 管理接口，
+        // 避免在普通对话页里用管理员的余额却把 token / 生图费用记到会话所有者账上。
         return $this->scopedQuery(ChatSession::class, true)
+            ->where('user_id', $this->user()->id)
             ->with(['character'])
             ->orderByDesc('last_message_at');
     }
