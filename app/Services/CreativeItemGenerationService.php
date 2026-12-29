@@ -149,19 +149,16 @@ class CreativeItemGenerationService
      */
     protected function generateImage(CreativeItem $item, CreativeRun $run): array
     {
-        $connection = $this->activeConnection(ApiConnection::TYPE_IMAGE, $run->tenant_id);
+        $params = $run->params ?: [];
+        // 与消息级生图保持一致：按本次选中的 image_model 找到所属服务商，而不是固定取优先级最高的 MiniMax。
+        [$connection, $model] = $this->resolveMediaTarget(
+            ApiConnection::TYPE_IMAGE,
+            isset($params['image_model']) ? (string) $params['image_model'] : null,
+            $run->tenant_id,
+        );
         $media = $this->media->using($connection);
         if (! $media->configured()) {
             throw new RuntimeException('未配置可用的生图模型连接或 API Key');
-        }
-        $allowedModels = array_values(array_unique(array_filter(array_merge(
-            [$connection?->default_model],
-            MiniMaxMediaService::IMAGE_MODELS,
-        ))));
-        $params = $run->params ?: [];
-        $model = (string) ($params['image_model'] ?? ($connection?->default_model ?: ApiConnection::IMAGE_DEFAULT_MODEL));
-        if (! in_array($model, $allowedModels, true)) {
-            $model = (string) ($connection?->default_model ?: ApiConnection::IMAGE_DEFAULT_MODEL);
         }
         $aspect = (string) ($item->aspect_ratio ?: '1:1');
         if (! in_array($aspect, MiniMaxMediaService::ASPECT_RATIOS, true)) {
@@ -221,7 +218,12 @@ class CreativeItemGenerationService
      */
     protected function generateVoice(CreativeItem $item, CreativeRun $run): array
     {
-        $connection = $this->activeConnection(ApiConnection::TYPE_TTS, $run->tenant_id);
+        $params = $run->params ?: [];
+        [$connection, $model] = $this->resolveMediaTarget(
+            ApiConnection::TYPE_TTS,
+            isset($params['tts_model']) ? (string) $params['tts_model'] : null,
+            $run->tenant_id,
+        );
         $media = $this->media->using($connection);
         if (! $media->configured()) {
             throw new RuntimeException('未配置可用的语音模型连接或 API Key');
@@ -231,17 +233,11 @@ class CreativeItemGenerationService
         if ($text === '') {
             throw new RuntimeException('这段配音缺少台词');
         }
-        $allowedModels = array_values(array_unique(array_filter(array_merge(
-            [$connection?->default_model],
-            MiniMaxMediaService::TTS_MODELS,
-        ))));
-        $params = $run->params ?: [];
-        $model = (string) ($params['tts_model'] ?? ($connection?->default_model ?: ApiConnection::TTS_DEFAULT_MODEL));
-        if (! in_array($model, $allowedModels, true)) {
-            $model = (string) ($connection?->default_model ?: ApiConnection::TTS_DEFAULT_MODEL);
+        $voiceId = $media->resolveVoiceId($this->resolveVoiceId($run, (string) ($spec['speaker'] ?? '')));
+        if ($voiceId === null) {
+            throw new RuntimeException('没有可用的语音音色');
         }
-        $voiceId = $this->resolveVoiceId($run, (string) ($spec['speaker'] ?? ''));
-        $voiceName = (string) (collect(MiniMaxMediaService::VOICES)->firstWhere('id', $voiceId)['name'] ?? $voiceId);
+        $voiceName = $media->voiceName($voiceId);
         $format = 'mp3';
         $user = User::findOrFail($run->user_id);
         $record = $this->billing->holdMediaUsage(
@@ -348,11 +344,14 @@ class CreativeItemGenerationService
         return (string) ($valid[$index] ?? 'female-shaonv');
     }
 
-    protected function activeConnection(string $type, ?int $tenantId): ?ApiConnection
+    /** @return \Illuminate\Support\Collection<int, ApiConnection> */
+    protected function activeConnections(string $type, ?int $tenantId)
     {
         return ApiConnection::query()
+            ->with('apiProvider')
             ->where('model_type', $type)
             ->where('status', 'active')
+            ->withActiveProvider()
             ->where(function ($query) use ($tenantId): void {
                 $query->whereNull('tenant_id');
                 if ($tenantId !== null) {
@@ -361,6 +360,37 @@ class CreativeItemGenerationService
             })
             ->orderBy('priority')
             ->orderBy('id')
-            ->first();
+            ->get();
+    }
+
+    /**
+     * @return array{0: ?ApiConnection, 1: string}
+     */
+    protected function resolveMediaTarget(string $type, ?string $requestedModel, ?int $tenantId): array
+    {
+        $connections = $this->activeConnections($type, $tenantId);
+        $requested = trim((string) $requestedModel);
+        $default = $type === ApiConnection::TYPE_IMAGE
+            ? ApiConnection::IMAGE_DEFAULT_MODEL
+            : ApiConnection::TTS_DEFAULT_MODEL;
+
+        if ($connections->isEmpty()) {
+            $model = $requested !== '' ? $requested : $default;
+            if (! in_array($model, MiniMaxMediaService::standardModels($type), true)) {
+                throw new RuntimeException($type === ApiConnection::TYPE_IMAGE ? '所选生图模型不可用' : '所选语音模型不可用');
+            }
+
+            return [null, $model];
+        }
+
+        $connection = MiniMaxMediaService::connectionForModel($connections, $type, $requested);
+        if (! $connection) {
+            throw new RuntimeException($type === ApiConnection::TYPE_IMAGE ? '所选生图模型不可用' : '所选语音模型不可用');
+        }
+        $model = $requested !== ''
+            ? $requested
+            : (string) ($connection->default_model ?: $default);
+
+        return [$connection, $model];
     }
 }

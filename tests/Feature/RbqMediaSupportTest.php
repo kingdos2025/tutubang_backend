@@ -8,11 +8,14 @@ use App\Models\ApiProvider;
 use App\Models\Character;
 use App\Models\ChatMessage;
 use App\Models\ChatSession;
+use App\Models\CreativeItem;
+use App\Models\CreativeRun;
 use App\Models\ImageGeneration;
 use App\Models\MessageCreation;
 use App\Models\User;
 use App\Models\WalletAccount;
 use App\Services\BillingService;
+use App\Services\CreativeItemGenerationService;
 use App\Services\MessageCreationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -318,6 +321,64 @@ class RbqMediaSupportTest extends TestCase
                 }
             }
         }
+    }
+
+    public function test_creative_storyboard_image_uses_selected_rbq_model_not_minimax_fallback(): void
+    {
+        $user = $this->makeUser();
+        [$minimax, $rbq] = $this->seedProviders();
+        $this->makeConnection($minimax, 'image', 'image-01', 1);
+        $this->makeConnection($rbq, 'image', 'nai-diffusion-4-5-full', 230);
+
+        $character = Character::create([
+            'creator_id' => $user->id,
+            'name' => '测试角色',
+            'visibility' => 'public',
+            'status' => 'published',
+            'spec' => 'chara_card_v3',
+            'spec_version' => '3.0',
+        ]);
+        $session = ChatSession::create([
+            'user_id' => $user->id,
+            'character_id' => $character->id,
+            'title' => 'RBQ 分镜',
+            'status' => 'active',
+        ]);
+        $run = CreativeRun::create([
+            'user_id' => $user->id,
+            'chat_session_id' => $session->id,
+            'type' => 'storyboard',
+            'status' => 'generating',
+            'params' => ['image_model' => 'nai-diffusion-4-5-full'],
+            'total_items' => 1,
+        ]);
+        $item = CreativeItem::create([
+            'creative_run_id' => $run->id,
+            'type' => 'shot',
+            'position' => 1,
+            'title' => '雨夜镜头',
+            'status' => 'queued',
+            'prompt' => 'anime girl by a rainy window',
+            'negative' => 'lowres',
+            'aspect_ratio' => '3:4',
+        ]);
+
+        $zipBytes = $this->makeZip(['output.png' => "\x89PNG\r\n\x1a\n".str_repeat('F', 600)]);
+        Http::fake([
+            'https://gnai.rbq.my/ai/generate-image' => Http::response($zipBytes, 200, ['Content-Type' => 'application/zip']),
+        ]);
+
+        app(CreativeItemGenerationService::class)->generate($item->id);
+
+        $item->refresh();
+        $this->assertSame('completed', $item->status);
+        $this->assertSame('image', $item->artifact_type);
+        $this->assertNotNull($item->file);
+        $this->assertFileExists(storage_path('app/generations/images/'.$item->file));
+        @unlink(storage_path('app/generations/images/'.$item->file));
+
+        Http::assertSent(fn ($request): bool => $request->url() === 'https://gnai.rbq.my/ai/generate-image'
+            && ($request->data()['model'] ?? null) === 'nai-diffusion-4-5-full');
     }
 
     protected function makeUser(): User
