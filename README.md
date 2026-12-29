@@ -65,6 +65,7 @@ The Laravel framework is open-sourced software licensed under the [MIT license](
 - `api_provider_models`：服务商模型目录，`model_type` 严格区分 `chat` / `image` / `tts`。`GET /api/v1/admin/api-providers/{id}/models?model_type=chat|image|tts` 必须指定类型；`PUT .../models/{type}` 更新该类型目录。
 - `api_connections`：已添加到平台的模型条目，只保存 `api_provider_id`、`model_type`、`default_model`、收费价与启停状态。新增时必须选择服务商，并只能从该服务商对应类型的模型目录中选择；同一服务商内不可重复添加。
 - 运行时会话/计费仍沿用 `api_connections.id` 及旧类名，服务商密钥与 Base URL 由 `ApiConnection` 的只读访问器从 `ApiProvider` 读取，历史数据由迁移 `2026_12_26_120000_split_api_providers_and_model_catalog` 自动回填。
+- 多模态生成（2026-12-29）：`GET /api/v1/media/options` 会汇总**全部**已启用（且所属服务商也启用）的 `image` / `tts` 模型连接，不再只取优先级最高的那一条；`voices_by_model` 按 TTS 模型给出各自服务商的音色目录。`driver=rbq` 的生图走 NovelAI 兼容的 `/ai/generate-image`（返回 ZIP，自动解包 PNG；`aspect_ratio` 映射为宽高），语音走 OpenAI TTS 兼容的 `/v1/audio/speech`，音色从 `/v1/audio/voices` 读取并缓存。`driver=minimax` 仍走原有协议。
 
 Hostinger 托管站点自动同步仓库。
 - 站点：able-lightslategray-grasshopper-79.hostingersite.com

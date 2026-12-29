@@ -79,11 +79,21 @@ return new class extends Migration
         ]);
 
         // 热度分：与前台 orderByRaw 的 likes + chats + favorites 口径一致，落成生成列供索引排序
-        DB::statement(
-            'ALTER TABLE characters ADD COLUMN hot_score BIGINT UNSIGNED '
-            .'AS (COALESCE(likes_count, 0) + COALESCE(chats_count, 0) + COALESCE(favorites_count, 0)) STORED '
-            .'AFTER favorites_count'
-        );
+        if (DB::getDriverName() === 'sqlite') {
+            // SQLite does not support MySQL's STORED generated column + AFTER syntax.
+            Schema::table('characters', function (Blueprint $table): void {
+                $table->unsignedBigInteger('hot_score')->default(0);
+            });
+            DB::table('characters')->update([
+                'hot_score' => DB::raw('COALESCE(likes_count, 0) + COALESCE(chats_count, 0) + COALESCE(favorites_count, 0)'),
+            ]);
+        } else {
+            DB::statement(
+                'ALTER TABLE characters ADD COLUMN hot_score BIGINT UNSIGNED '
+                .'AS (COALESCE(likes_count, 0) + COALESCE(chats_count, 0) + COALESCE(favorites_count, 0)) STORED '
+                .'AFTER favorites_count'
+            );
+        }
 
         Schema::table('characters', function (Blueprint $table): void {
             $table->index(['status', 'visibility', 'hot_score', 'id'], 'characters_status_visibility_hot_idx');

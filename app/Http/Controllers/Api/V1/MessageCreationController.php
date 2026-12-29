@@ -98,10 +98,9 @@ class MessageCreationController extends ApiController
     {
         $session = $this->session($chat);
         $source = $this->assistantMessage($session, $message);
-        $voiceIds = array_column(MiniMaxMediaService::VOICES, 'id');
         $data = $request->validate([
             'text' => ['nullable', 'string', 'max:2000'],
-            'voice_id' => ['nullable', 'string', Rule::in($voiceIds)],
+            'voice_id' => ['nullable', 'string', 'max:128'],
             'model' => ['nullable', 'string', 'max:128'],
             'speed' => ['nullable', 'numeric', 'min:0.5', 'max:2'],
             'volume' => ['nullable', 'numeric', 'min:0.1', 'max:10'],

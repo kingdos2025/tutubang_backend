@@ -13,6 +13,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Throwable;
 
@@ -28,25 +29,41 @@ class GenerationController extends ApiController
     /** GET /media/options —— 供前端展示可选模型 / 比例 / 音色 */
     public function options(): JsonResponse
     {
-        $imageConnection = $this->activeConnection(ApiConnection::TYPE_IMAGE);
-        $ttsConnection = $this->activeConnection(ApiConnection::TYPE_TTS);
-        $imageConfigured = $this->media->using($imageConnection)->configured();
-        $ttsConfigured = $this->media->using($ttsConnection)->configured();
+        $imageConnections = $this->activeConnections(ApiConnection::TYPE_IMAGE);
+        $ttsConnections = $this->activeConnections(ApiConnection::TYPE_TTS);
+        $imageConfigured = $this->anyConfigured($imageConnections);
+        $ttsConfigured = $this->anyConfigured($ttsConnections);
+        $imageModels = MiniMaxMediaService::modelsFromConnections(ApiConnection::TYPE_IMAGE, $imageConnections);
+        $ttsModels = MiniMaxMediaService::modelsFromConnections(ApiConnection::TYPE_TTS, $ttsConnections);
+
+        // 不同服务商的音色 ID 互不通用，前端按当前选中的 TTS 模型读取对应音色；
+        // 同时保留 voices 扁平列表，兼容旧版前端。
+        $voicesByModel = [];
+        $allVoices = [];
+        foreach ($ttsModels as $ttsModel) {
+            $connection = MiniMaxMediaService::connectionForModel($ttsConnections, ApiConnection::TYPE_TTS, $ttsModel);
+            $voices = $this->media->using($connection)->voices();
+            $voicesByModel[$ttsModel] = $voices;
+            foreach ($voices as $voice) {
+                $allVoices[(string) ($voice['id'] ?? '')] = $voice;
+            }
+        }
 
         return $this->success([
             'configured' => $imageConfigured || $ttsConfigured,
             'image_configured' => $imageConfigured,
             'tts_configured' => $ttsConfigured,
-            'image_models' => $this->mediaModels(MiniMaxMediaService::IMAGE_MODELS, $imageConnection),
+            'image_models' => $imageModels,
             'aspect_ratios' => MiniMaxMediaService::ASPECT_RATIOS,
-            'tts_models' => $this->mediaModels(MiniMaxMediaService::TTS_MODELS, $ttsConnection),
-            'voices' => MiniMaxMediaService::VOICES,
+            'tts_models' => $ttsModels,
+            'voices' => array_values($allVoices),
+            'voices_by_model' => $voicesByModel,
             'formats' => ['mp3', 'wav', 'flac'],
         ]);
     }
 
-    /** 取当前用户可用的、已启用的模型连接（平台全局或所属租户，优先级数值越小越优先） */
-    protected function activeConnection(string $type): ?ApiConnection
+    /** 当前用户可用的、已启用的模型连接（平台全局或所属租户，优先级数值越小越优先） */
+    protected function activeConnections(string $type)
     {
         $tenantId = $this->tenantId();
 
@@ -63,19 +80,64 @@ class GenerationController extends ApiController
             })
             ->orderBy('priority')
             ->orderBy('id')
-            ->first();
+            ->get();
+    }
+
+    protected function activeConnection(string $type): ?ApiConnection
+    {
+        return $this->activeConnections($type)->first();
+    }
+
+    protected function anyConfigured(iterable $connections): bool
+    {
+        $hasConnection = false;
+        foreach ($connections as $connection) {
+            $hasConnection = true;
+            if ($this->media->using($connection)->configured()) {
+                return true;
+            }
+        }
+
+        // 没有后台连接时沿用 .env 的 MINIMAX_API_KEY 兜底。
+        return $hasConnection ? false : $this->media->using(null)->configured();
     }
 
     /**
-     * @param  array<int, string>  $models
-     * @return array<int, string>
+     * 按请求的模型选出连接；无任何后台连接时返回空连接（继续走 .env 的 MiniMax 兜底）。
+     *
+     * @return array{0: ?ApiConnection, 1: string}
      */
-    protected function mediaModels(array $models, ?ApiConnection $connection): array
+    protected function resolveMediaTarget(string $type, ?string $requestedModel): array
     {
-        return array_values(array_unique(array_filter(array_merge(
-            [$connection?->default_model],
-            $models,
-        ))));
+        $connections = $this->activeConnections($type);
+        $requested = trim((string) $requestedModel);
+
+        if ($connections->isEmpty()) {
+            $model = $requested !== '' ? $requested : ($type === ApiConnection::TYPE_IMAGE
+                ? ApiConnection::IMAGE_DEFAULT_MODEL
+                : ApiConnection::TTS_DEFAULT_MODEL);
+            if (! in_array($model, MiniMaxMediaService::standardModels($type), true)) {
+                throw ValidationException::withMessages([
+                    'model' => [$type === ApiConnection::TYPE_IMAGE ? '所选生图模型不可用' : '所选语音模型不可用'],
+                ]);
+            }
+
+            return [null, $model];
+        }
+
+        $connection = MiniMaxMediaService::connectionForModel($connections, $type, $requested);
+        if (! $connection) {
+            throw ValidationException::withMessages([
+                'model' => [$type === ApiConnection::TYPE_IMAGE ? '所选生图模型不可用' : '所选语音模型不可用'],
+            ]);
+        }
+        $model = $requested !== ''
+            ? $requested
+            : (string) ($connection->default_model ?: ($type === ApiConnection::TYPE_IMAGE
+                ? ApiConnection::IMAGE_DEFAULT_MODEL
+                : ApiConnection::TTS_DEFAULT_MODEL));
+
+        return [$connection, $model];
     }
 
     /* ----------------------------- 图像 ----------------------------- */
@@ -117,16 +179,15 @@ class GenerationController extends ApiController
         // MiniMax 生图通常 15–35s，PHP 内置服务器默认 max_execution_time=30s，需要显式放宽
         @set_time_limit(300);
 
-        $connection = $this->activeConnection(ApiConnection::TYPE_IMAGE);
-        $media = $this->media->using($connection);
-        $models = $this->mediaModels(MiniMaxMediaService::IMAGE_MODELS, $connection);
         $data = $request->validate([
             'prompt' => 'required|string|max:1500',
-            'model' => ['nullable', 'string', Rule::in($models)],
+            'model' => ['nullable', 'string', 'max:128'],
             'aspect_ratio' => ['nullable', 'string', Rule::in(MiniMaxMediaService::ASPECT_RATIOS)],
             'n' => 'nullable|integer|min:1|max:4',
             'prompt_optimizer' => 'nullable|boolean',
         ]);
+        [$connection, $model] = $this->resolveMediaTarget(ApiConnection::TYPE_IMAGE, $data['model'] ?? null);
+        $media = $this->media->using($connection);
 
         if (! $media->configured()) {
             return $this->fail(
@@ -141,7 +202,7 @@ class GenerationController extends ApiController
             'tenant_id' => $this->tenantId(),
             'user_id' => $this->user()->id,
             'prompt' => trim($data['prompt']),
-            'model' => $data['model'] ?? ($connection?->default_model ?: ApiConnection::IMAGE_DEFAULT_MODEL),
+            'model' => $model,
             'aspect_ratio' => $data['aspect_ratio'] ?? '1:1',
             'n' => (int) ($data['n'] ?? 1),
             'prompt_optimizer' => array_key_exists('prompt_optimizer', $data) ? (bool) $data['prompt_optimizer'] : true,
@@ -233,19 +294,17 @@ class GenerationController extends ApiController
     {
         @set_time_limit(180);
 
-        $connection = $this->activeConnection(ApiConnection::TYPE_TTS);
-        $media = $this->media->using($connection);
-        $voiceIds = array_column(MiniMaxMediaService::VOICES, 'id');
-        $models = $this->mediaModels(MiniMaxMediaService::TTS_MODELS, $connection);
         $data = $request->validate([
             'text' => 'required|string|max:2000',
-            'voice_id' => ['nullable', 'string', Rule::in($voiceIds)],
-            'model' => ['nullable', 'string', Rule::in($models)],
+            'voice_id' => ['nullable', 'string', 'max:128'],
+            'model' => ['nullable', 'string', 'max:128'],
             'speed' => 'nullable|numeric|min:0.5|max:2',
             'volume' => 'nullable|numeric|min:0.1|max:10',
             'pitch' => 'nullable|integer|min:-12|max:12',
             'format' => ['nullable', 'string', Rule::in(['mp3', 'wav', 'flac'])],
         ]);
+        [$connection, $model] = $this->resolveMediaTarget(ApiConnection::TYPE_TTS, $data['model'] ?? null);
+        $media = $this->media->using($connection);
 
         if (! $media->configured()) {
             return $this->fail(
@@ -257,15 +316,18 @@ class GenerationController extends ApiController
         }
 
         $text = trim($data['text']);
-        $voiceId = $data['voice_id'] ?? MiniMaxMediaService::VOICES[0]['id'];
-        $voiceName = collect(MiniMaxMediaService::VOICES)->firstWhere('id', $voiceId)['name'] ?? $voiceId;
+        $voiceId = $media->resolveVoiceId($data['voice_id'] ?? null);
+        if ($voiceId === null) {
+            throw ValidationException::withMessages(['voice_id' => ['所选音色不可用']]);
+        }
+        $voiceName = $media->voiceName($voiceId);
         $format = $data['format'] ?? 'mp3';
 
         $record = VoiceGeneration::create([
             'tenant_id' => $this->tenantId(),
             'user_id' => $this->user()->id,
             'text' => $text,
-            'model' => $data['model'] ?? ($connection?->default_model ?: ApiConnection::TTS_DEFAULT_MODEL),
+            'model' => $model,
             'voice_id' => $voiceId,
             'voice_name' => $voiceName,
             'speed' => isset($data['speed']) ? (float) $data['speed'] : 1.0,

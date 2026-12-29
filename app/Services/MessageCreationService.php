@@ -61,7 +61,8 @@ class MessageCreationService
 
     public function __construct(protected MiniMaxMediaService $media, protected BillingService $billing) {}
 
-    public function activeConnection(string $type, ?int $tenantId): ?ApiConnection
+    /** @return \Illuminate\Support\Collection<int, ApiConnection> */
+    public function activeConnections(string $type, ?int $tenantId)
     {
         return ApiConnection::query()
             ->with('apiProvider')
@@ -76,23 +77,50 @@ class MessageCreationService
             })
             ->orderBy('priority')
             ->orderBy('id')
-            ->first();
+            ->get();
+    }
+
+    public function activeConnection(string $type, ?int $tenantId): ?ApiConnection
+    {
+        return $this->activeConnections($type, $tenantId)->first();
     }
 
     /**
-     * @param  array<int, string>  $base
-     * @return array<int, string>
+     * 根据请求选择的模型解析对应连接和最终模型名。
+     *
+     * @return array{0: ?ApiConnection, 1: string}
      */
-    public function modelsFor(string $type, ?ApiConnection $connection): array
+    public function resolveMediaTarget(string $type, ?string $requestedModel, ?int $tenantId): array
     {
-        $base = $type === self::TYPE_IMAGE
-            ? MiniMaxMediaService::IMAGE_MODELS
-            : MiniMaxMediaService::TTS_MODELS;
+        $connections = $this->activeConnections($type, $tenantId);
+        $requested = trim((string) $requestedModel);
 
-        return array_values(array_unique(array_filter(array_merge(
-            [$connection?->default_model],
-            $base,
-        ))));
+        if ($connections->isEmpty()) {
+            $model = $requested !== '' ? $requested : ($type === self::TYPE_IMAGE
+                ? ApiConnection::IMAGE_DEFAULT_MODEL
+                : ApiConnection::TTS_DEFAULT_MODEL);
+            if (! in_array($model, MiniMaxMediaService::standardModels($type), true)) {
+                throw ValidationException::withMessages([
+                    'model' => [$type === self::TYPE_IMAGE ? '所选生图模型不可用' : '所选语音模型不可用'],
+                ]);
+            }
+
+            return [null, $model];
+        }
+
+        $connection = MiniMaxMediaService::connectionForModel($connections, $type, $requested);
+        if (! $connection) {
+            throw ValidationException::withMessages([
+                'model' => [$type === self::TYPE_IMAGE ? '所选生图模型不可用' : '所选语音模型不可用'],
+            ]);
+        }
+        $model = $requested !== ''
+            ? $requested
+            : (string) ($connection->default_model ?: ($type === self::TYPE_IMAGE
+                ? ApiConnection::IMAGE_DEFAULT_MODEL
+                : ApiConnection::TTS_DEFAULT_MODEL));
+
+        return [$connection, $model];
     }
 
     /** 翻译：调用当前可用的对话模型，把这一条角色回复翻译成指定语言。 */
@@ -533,7 +561,12 @@ PROMPT;
     ): MessageCreation {
         $source = (string) $message->content;
         $hash = hash('sha256', $source);
-        $connection = $this->activeConnection(self::TYPE_IMAGE, $this->tenantFor($session, $tenantId));
+        $tenant = $this->tenantFor($session, $tenantId);
+        [$connection, $model] = $this->resolveMediaTarget(
+            self::TYPE_IMAGE,
+            isset($data['model']) ? (string) $data['model'] : null,
+            $tenant,
+        );
         $media = $this->media->using($connection);
 
         if (! $media->configured()) {
@@ -545,11 +578,6 @@ PROMPT;
             );
         }
 
-        $models = $this->modelsFor(self::TYPE_IMAGE, $connection);
-        $model = (string) ($data['model'] ?? ($connection?->default_model ?: ApiConnection::IMAGE_DEFAULT_MODEL));
-        if (! in_array($model, $models, true)) {
-            throw ValidationException::withMessages(['model' => ['所选生图模型不可用']]);
-        }
         $aspect = (string) ($data['aspect_ratio'] ?? '1:1');
         if (! in_array($aspect, MiniMaxMediaService::ASPECT_RATIOS, true)) {
             throw ValidationException::withMessages(['aspect_ratio' => ['不支持的图片比例']]);
@@ -704,7 +732,12 @@ PROMPT;
     ): MessageCreation {
         $source = (string) $message->content;
         $hash = hash('sha256', $source);
-        $connection = $this->activeConnection(ApiConnection::TYPE_TTS, $this->tenantFor($session, $tenantId));
+        $tenant = $this->tenantFor($session, $tenantId);
+        [$connection, $model] = $this->resolveMediaTarget(
+            ApiConnection::TYPE_TTS,
+            isset($data['model']) ? (string) $data['model'] : null,
+            $tenant,
+        );
         $media = $this->media->using($connection);
 
         if (! $media->configured()) {
@@ -716,18 +749,11 @@ PROMPT;
             );
         }
 
-        $models = $this->modelsFor(ApiConnection::TYPE_TTS, $connection);
-        $model = (string) ($data['model'] ?? ($connection?->default_model ?: ApiConnection::TTS_DEFAULT_MODEL));
-        if (! in_array($model, $models, true)) {
-            throw ValidationException::withMessages(['model' => ['所选语音模型不可用']]);
-        }
-
-        $voiceIds = array_column(MiniMaxMediaService::VOICES, 'id');
-        $voiceId = (string) ($data['voice_id'] ?? ($voiceIds[0] ?? 'female-shaonv'));
-        if (! in_array($voiceId, $voiceIds, true)) {
+        $voiceId = $media->resolveVoiceId(isset($data['voice_id']) ? (string) $data['voice_id'] : null);
+        if ($voiceId === null) {
             throw ValidationException::withMessages(['voice_id' => ['所选音色不可用']]);
         }
-        $voiceName = (string) (collect(MiniMaxMediaService::VOICES)->firstWhere('id', $voiceId)['name'] ?? $voiceId);
+        $voiceName = $media->voiceName($voiceId);
         $format = (string) ($data['format'] ?? 'mp3');
         if (! in_array($format, ['mp3', 'wav', 'flac'], true)) {
             throw ValidationException::withMessages(['format' => ['不支持的音频格式']]);

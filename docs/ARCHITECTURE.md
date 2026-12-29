@@ -43,7 +43,7 @@ xiangcaoai (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
 `api_connections.model_type` 把模型分为三类：`chat`（对话模型，默认）、`image`（生图模型）、`tts`（TTS模型）；`/admin/api-connections?model_type=...` 和 `/admin/api-providers/{provider}/models?model_type=...` 都必须按类型读取，对话、生图、语音列表互不混用。管理台分别提供「服务商管理」「对话模型管理」「生图模型管理」「TTS模型管理」。
 
 - 对话模型：`provider` 可选 `openai / minimax / anthropic / gemini / opencode / custom`；预设与聊天只会绑定/选用 `chat` 连接。选择 `opencode` 时走 OpenCode Console 的 OpenAI 兼容网关 `https://opencode.ai/inference/openai/v1`（Chat Completions）：`base_url` 留空自动使用该地址，`default_model` 留空自动使用 `minimax-m3`。OpenCode 的免费模型只允许官方客户端调用，本站作为外部应用需配置可用的付费模型；OpenCode Go 套餐请把 `base_url` 改为 `https://opencode.ai/inference/go/openai/v1`。
-- 生图 / TTS模型：目前仅开放 `minimax`，`base_url` 留空默认 `https://api.minimaxi.com`，`default_model` 留空分别默认 `image-01` / `speech-2.8-hd`。AI 绘图、语音合成与聊天朗读优先使用对应类型中 `status=active` 且 `priority` 数值最小的连接（平台全局或当前租户）；没有启用连接时回退 `.env` 的 `MINIMAX_API_KEY` / `MINIMAX_MEDIA_BASE_URL`。
+- 生图 / TTS模型：支持 `minimax` 与 `rbq`。`minimax` 走原 `/v1/image_generation` / `/v1/t2a_v2`；`rbq` 生图走 NovelAI 兼容的 `/ai/generate-image`（ZIP 返回 PNG），语音走 OpenAI TTS 兼容的 `/v1/audio/speech`。`/media/options` 汇总全部 `status=active` 的连接模型，用户选中的模型决定实际使用的连接（不一定是 `priority` 最小的那条）；MiniMax 的默认地址与模型保持原样。没有任何启用连接时仍回退 `.env` 的 `MINIMAX_API_KEY` / `MINIMAX_MEDIA_BASE_URL`。
 
 ## 4. 数据表清单（31 张业务表）
 
