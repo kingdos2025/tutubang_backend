@@ -15,13 +15,17 @@ use App\Http\Controllers\Api\V1\ApiProviderController;
 use App\Http\Controllers\Api\V1\AmbassadorController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CharacterController;
+use App\Http\Controllers\Api\V1\CharacterVoiceController;
+use App\Http\Controllers\Api\V1\ChatOutfitController;
 use App\Http\Controllers\Api\V1\ChatController;
 use App\Http\Controllers\Api\V1\CommunityController;
+use App\Http\Controllers\Api\V1\CreativeRunController;
 use App\Http\Controllers\Api\V1\GenerationController;
 use App\Http\Controllers\Api\V1\MembershipPlanController;
 use App\Http\Controllers\Api\V1\MessageCreationController;
 use App\Http\Controllers\Api\V1\ModelPresetController;
 use App\Http\Controllers\Api\V1\OrderController;
+use App\Http\Controllers\Api\V1\OutfitController;
 use App\Http\Controllers\Api\V1\PaymentChannelController;
 use App\Http\Controllers\Api\V1\PluginController;
 use App\Http\Controllers\Api\V1\PreferenceController;
@@ -79,6 +83,8 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
         Route::post('characters/import', [CharacterController::class, 'import']);
         Route::post('characters/{character}/publish', [CharacterController::class, 'publish']);
         Route::post('characters/{character}/unpublish', [CharacterController::class, 'unpublish']);
+        Route::get('characters/{character}/voice', [CharacterVoiceController::class, 'show']);
+        Route::put('characters/{character}/voice', [CharacterVoiceController::class, 'update']);
         Route::apiResource('characters', CharacterController::class);
 
         // 普通登录用户的图片上传（目前开放角色卡封面 / 头像素材）
@@ -98,6 +104,9 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
         Route::post('chats/{chat}/messages/{message}/image', [MessageCreationController::class, 'generateImage']);
         Route::post('chats/{chat}/messages/{message}/image/prompt', [MessageCreationController::class, 'compileImagePrompt']);
         Route::post('chats/{chat}/messages/{message}/voice', [MessageCreationController::class, 'generateVoice']);
+        Route::post('chats/{chat}/messages/{message}/creative-runs', [CreativeRunController::class, 'store']);
+        Route::get('chats/{chat}/outfit', [ChatOutfitController::class, 'show']);
+        Route::put('chats/{chat}/outfit', [ChatOutfitController::class, 'update']);
         Route::post('chats/{chat}/regenerate', [ChatController::class, 'regenerate']);
         Route::delete('chats/{chat}/messages/last', [ChatController::class, 'withdrawLast']);
         Route::post('chats/{chat}/stop', [ChatController::class, 'stop']);
@@ -129,6 +138,19 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
         Route::delete('favorites/{character}', [CommunityController::class, 'unfavorite']);
         Route::get('notifications', [CommunityController::class, 'notifications']);
         Route::put('notifications/{notification}/read', [CommunityController::class, 'markRead']);
+
+        // AI 创作：服装库、分镜 / 漫画 / 配音运行及可恢复事件流
+        Route::get('outfits', [OutfitController::class, 'index']);
+        Route::post('outfits', [OutfitController::class, 'store']);
+        Route::put('outfits/{outfit}', [OutfitController::class, 'update']);
+        Route::delete('outfits/{outfit}', [OutfitController::class, 'destroy']);
+        Route::get('creative-runs', [CreativeRunController::class, 'index']);
+        Route::get('creative-runs/{run}', [CreativeRunController::class, 'show']);
+        Route::post('creative-runs/{run}/generate', [CreativeRunController::class, 'generate']);
+        Route::post('creative-runs/{run}/cancel', [CreativeRunController::class, 'cancel']);
+        // SSE 长连接限流：防止单个用户并发开大量连接耗尽共享主机 PHP-FPM worker。
+        Route::get('creative-runs/{run}/events', [CreativeRunController::class, 'events'])->middleware('throttle:20,1');
+        Route::patch('creative-items/{item}', [CreativeRunController::class, 'updateItem']);
 
         // AI 绘图 / 语音合成（MiniMax 多模态，从 SillyTavern 迁移）
         Route::get('media/options', [GenerationController::class, 'options']);

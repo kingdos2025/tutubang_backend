@@ -80,7 +80,7 @@ return new class extends Migration
 
         // 热度分：与前台 orderByRaw 的 likes + chats + favorites 口径一致，落成生成列供索引排序
         if (DB::getDriverName() === 'sqlite') {
-            // SQLite does not support MySQL's STORED generated column + AFTER syntax.
+            // SQLite 不支持 MySQL 的 STORED 生成列 + AFTER 写法；测试库用普通列并在写入时回填。
             Schema::table('characters', function (Blueprint $table): void {
                 $table->unsignedBigInteger('hot_score')->default(0);
             });

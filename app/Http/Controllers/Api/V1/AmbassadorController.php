@@ -67,8 +67,8 @@ class AmbassadorController extends ApiController
         return $this->success([
             'invite_code' => $code,
             'links' => [
-                'mini_app' => 'https://t.me/XiangCaoXBot/xai?startapp=__'.$code,
-                'web' => 'https://xiangcao.ai?ref='.$code,
+                'mini_app' => rtrim((string) config('app.url'), '/').'/?ref='.$code,
+                'web' => rtrim((string) config('app.url'), '/').'/?ref='.$code,
             ],
             'rates' => [
                 'cashback' => (int) round(self::CASHBACK_RATE * 100),

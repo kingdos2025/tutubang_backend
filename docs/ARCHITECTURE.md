@@ -1,8 +1,8 @@
-# xiangcaoai 后端架构设计（tutubang_backend）
+# 药草88号 后端架构设计（tutubang_backend）
 
 ## 1. 定位
 
-`tutubang_backend` 是 `xiangcaoai`（React 客户端 UI）的后端服务，同时承担两类职责：
+`tutubang_backend` 是药草88号（React 客户端 UI）的后端服务，同时承担两类职责：
 
 1. **管理员工具台**：把 SillyTavern 的核心配置能力（角色卡、世界书、API 连接、生成预设、提示词、插件）搬到服务端统一托管。
 2. **对外多客户 SaaS**：登录鉴权、用户与会员管理、支付、钱包、任务中心、对话与社区。
@@ -12,7 +12,7 @@
 ## 2. 分层与租户模型
 
 ```
-xiangcaoai (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
+药草88号 (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
                                   ├─ 平台层：tenants, 全局配置
                                   ├─ 管理域：角色卡 / 世界书 / API 连接 / 预设 / 插件
                                   ├─ 对话域：会话 / 消息 / 同步实体 / SSE 流式代理
@@ -78,7 +78,7 @@ xiangcaoai (React)  ──HTTP/SSE──▶  tutubang_backend (Laravel API)
 | --- | --- |
 | `chat_sessions` | 会话、角色、预设、连接、上下文、Token/成本 |
 | `chat_messages` | 消息、推理内容、swipes、模型、延迟、状态 |
-| `sync_entities` | 兼容 xiangcaoai 现有 PartySocket `useCollection` 协议的通用实体表 |
+| `sync_entities` | 兼容前端 PartySocket `useCollection` 协议的通用实体表 |
 
 ### 会员与支付域
 | 表 | 用途 |
@@ -150,7 +150,7 @@ php artisan queue:work --tries=1
 GET /sanctum/csrf-cookie → POST /api/v1/auth/login → Echo.private('tenant.'+id).listen('.resource.changed', ...)
 ```
 
-种子账号：`admin@xiangcao.local / Admin@123456`（超管）、`user@xiangcao.local / User@123456`（普通用户）。
+种子账号：`admin@yaocao88.local / Admin@123456`（超管）、`user@yaocao88.local / User@123456`（普通用户）。
 
 ## 9. 关键约定
 

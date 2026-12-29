@@ -16,25 +16,27 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 
 /**
- * 香草 AI 前端复刻（xiangcaoai）的真实内容种子：
+ * 药草88号内容种子：
  *  - 8 位创作者账号（用于作者榜 / 角色卡 creator_id）
  *  - 24 张中性占位角色卡 + 标签（写入 characters / tags / character_tag）
  *  - 一条启用的 MiniMax 模型 API 连接（密钥取自 .env 的 MINIMAX_API_KEY，加密存储）
  *
- * 文案与前端 src/data.js 的占位内容一致（非原站内容）。
  * 可重复执行：按 slug / email 幂等 upsert。
  */
-class XiangcaoContentSeeder extends Seeder
+class YaocaoContentSeeder extends Seeder
 {
     public function run(): void
     {
         $tenant = Tenant::firstOrCreate(
             ['slug' => 'default'],
-            ['name' => '香草 AI 平台', 'status' => 'active', 'settings' => []],
+            ['name' => '药草88号', 'status' => 'active', 'settings' => []],
         );
+        if ($tenant->name !== '药草88号') {
+            $tenant->forceFill(['name' => '药草88号'])->save();
+        }
 
         $creatorsMeta = [
-            ['name' => '小香草', 'level' => 12, 'level_name' => '朱门绣户'],
+            ['name' => '小药草', 'level' => 12, 'level_name' => '朱门绣户'],
             ['name' => '夜航星', 'level' => 17, 'level_name' => '王孙贵胄'],
             ['name' => '南风', 'level' => 12, 'level_name' => '朱门绣户'],
             ['name' => '拾光者', 'level' => 21, 'level_name' => '皇亲国戚'],
@@ -46,7 +48,7 @@ class XiangcaoContentSeeder extends Seeder
 
         $creators = [];
         foreach ($creatorsMeta as $index => $meta) {
-            $email = sprintf('creator%02d@xiangcao.local', $index + 1);
+            $email = sprintf('creator%02d@yaocao88.local', $index + 1);
             $creator = User::firstOrCreate(
                 ['email' => $email],
                 [
@@ -66,6 +68,7 @@ class XiangcaoContentSeeder extends Seeder
             // 已存在的账号也同步等级/身份，保证作者榜数据稳定
             if (! $creator->wasRecentlyCreated) {
                 $creator->forceFill([
+                    'name' => $meta['name'],
                     'role' => 'creator',
                     'status' => 'active',
                     'tenant_id' => $creator->tenant_id ?: $tenant->id,
@@ -153,7 +156,7 @@ class XiangcaoContentSeeder extends Seeder
                     'creator_id' => $creator->id,
                     'name' => $title,
                     'description' => $descriptions[$i % count($descriptions)],
-                    'creator_notes' => '占位角色卡 · 由 '.$creator->name.' 创建，用于香草 AI 前端复刻演示。',
+                    'creator_notes' => '占位角色卡 · 由 '.$creator->name.' 创建，用于药草88号内容展示。',
                     'personality' => '温和、细腻、有自己的小坚持。',
                     'scenario' => '一段从日常开始的轻松对话，随相处深入慢慢展开。',
                     'first_mes' => '',

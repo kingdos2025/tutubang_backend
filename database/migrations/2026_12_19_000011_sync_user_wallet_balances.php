@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Schema;
  * 背景：
  *   users 表与 wallet_accounts 表各存一份余额（前者是冗余字段，后者是钱包账户）。
  *   WalletService::credit/debit 在事务内会同步写入两者，但历史数据存在只写一边的残留：
- *   - XiangcaoContentSeeder 建创作者账号时直接给 users.diamonds/coins 赋值，
+ *   - YaocaoContentSeeder 建创作者账号时直接给 users.diamonds/coins 赋值，
  *     却把 wallet_accounts 初始化为 0 —— 导致管理台钱包面板显示余额为 0。
  *
  * 修复策略（只补不改）：

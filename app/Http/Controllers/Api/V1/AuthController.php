@@ -119,7 +119,7 @@ class AuthController extends ApiController
                     }
 
                     $token = $user->createToken(
-                        'xiangcaoai-'.Str::limit($request->userAgent() ?? 'web', 40),
+                        'yaocao88-'.Str::limit($request->userAgent() ?? 'web', 40),
                         $this->abilitiesFor($user),
                     );
 
@@ -156,7 +156,7 @@ class AuthController extends ApiController
         Auth::login($user);
         $user->forceFill(['last_login_at' => now()])->saveQuietly();
         app(WalletService::class)->expireCoinsForUser($user);
-        $token = $user->createToken('xiangcaoai-'.Str::limit($request->userAgent() ?? 'web', 40), $this->abilitiesFor($user));
+        $token = $user->createToken('yaocao88-'.Str::limit($request->userAgent() ?? 'web', 40), $this->abilitiesFor($user));
 
         return $this->success([
             'user' => new UserResource($user->load(['profile', 'wallet'])),

@@ -231,6 +231,8 @@ class MiniMaxMediaService
 
         $started = microtime(true);
 
+        // 生图请求 + 下载总耗时必须小于队列 Job timeout（110s）与 worker --timeout=120，
+        // 否则 Job 会被强杀，catch 不执行，计费 hold 无法释放、item 卡在 running。
         $json = $this->postJson('/v1/image_generation', [
             'model' => $model,
             'prompt' => $prompt,
@@ -238,7 +240,7 @@ class MiniMaxMediaService
             'response_format' => 'url',
             'n' => $count,
             'prompt_optimizer' => $optimizer,
-        ], 180);
+        ], 75);
 
         $urls = $json['data']['image_urls'] ?? [];
         if (! is_array($urls) || $urls === []) {
@@ -249,7 +251,7 @@ class MiniMaxMediaService
         $files = [];
 
         foreach ($urls as $url) {
-            $downloadRequest = Http::timeout(120);
+            $downloadRequest = Http::timeout(30);
             if ($ca = self::caBundle()) {
                 $downloadRequest = $downloadRequest->withOptions(['verify' => $ca]);
             }
@@ -268,7 +270,9 @@ class MiniMaxMediaService
                 default => 'jpg',
             };
             $file = Str::uuid()->toString().'.'.$ext;
-            file_put_contents($this->imagesDir().DIRECTORY_SEPARATOR.$file, $bytes);
+            if (file_put_contents($this->imagesDir().DIRECTORY_SEPARATOR.$file, $bytes) === false) {
+                throw new RuntimeException('图片文件写入失败');
+            }
             $files[] = $file;
         }
 
@@ -311,7 +315,7 @@ class MiniMaxMediaService
                 'format' => $format,
                 'channel' => 1,
             ],
-        ], 120, ['MM-API-Source' => 'XiangcaoAI']);
+        ], 75, ['MM-API-Source' => 'Yaocao88']);
 
         $hex = $json['data']['audio'] ?? '';
         if (! is_string($hex) || $hex === '') {

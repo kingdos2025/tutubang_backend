@@ -52,7 +52,7 @@ return new class extends Migration
             $table->index(['session_id', 'id']);
         });
 
-        // 兼容 xiangcaoai 现有的 PartySocket + useCollection 同步协议
+        // 兼容前端 PartySocket + useCollection 同步协议
         Schema::create('sync_entities', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('tenant_id')->nullable();

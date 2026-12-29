@@ -20,11 +20,14 @@ class DatabaseSeeder extends Seeder
     {
         $tenant = Tenant::firstOrCreate(
             ['slug' => 'default'],
-            ['name' => '香草 AI 平台', 'status' => 'active', 'settings' => []],
+            ['name' => '药草88号', 'status' => 'active', 'settings' => []],
         );
+        if ($tenant->name !== '药草88号') {
+            $tenant->forceFill(['name' => '药草88号'])->save();
+        }
 
         $admin = User::firstOrCreate(
-            ['email' => 'admin@xiangcao.local'],
+            ['email' => 'admin@yaocao88.local'],
             [
                 'name' => '平台管理员',
                 'password' => Hash::make('Admin@123456'),
@@ -35,9 +38,9 @@ class DatabaseSeeder extends Seeder
         );
 
         $user = User::firstOrCreate(
-            ['email' => 'user@xiangcao.local'],
+            ['email' => 'user@yaocao88.local'],
             [
-                'name' => '演示用户',
+                'name' => '普通用户',
                 'password' => Hash::make('User@123456'),
                 'role' => 'user',
                 'status' => 'active',
@@ -106,7 +109,7 @@ class DatabaseSeeder extends Seeder
             ],
         );
 
-        // 香草 AI 前端复刻所需的真实内容：创作者 / 24 张角色卡 / 标签 / MiniMax 连接
-        $this->call(XiangcaoContentSeeder::class);
+        // 药草88号内容种子：创作者 / 24 张角色卡 / 标签 / MiniMax 连接
+        $this->call(YaocaoContentSeeder::class);
     }
 }
