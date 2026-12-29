@@ -251,7 +251,7 @@ class MiniMaxMediaService
         $files = [];
 
         foreach ($urls as $url) {
-            $downloadRequest = Http::timeout(30);
+            $downloadRequest = Http::timeout(20);
             if ($ca = self::caBundle()) {
                 $downloadRequest = $downloadRequest->withOptions(['verify' => $ca]);
             }
@@ -370,8 +370,10 @@ class MiniMaxMediaService
         ];
 
         try {
+            // 生图请求必须小于 Job timeout（110s），否则 SIGALRM 强杀时 catch 不执行、
+            // 计费 hold 无法释放；RBQ 生图直连通常数秒~数十秒，75s 上界足够且留足缓冲。
             $request = Http::withToken($this->apiKey())
-                ->timeout(180);
+                ->timeout(75);
             if ($ca = self::caBundle()) {
                 $request = $request->withOptions(['verify' => $ca]);
             }
@@ -431,8 +433,9 @@ class MiniMaxMediaService
         ];
 
         try {
+            // 同生图：小于 Job timeout（110s），保证超时走 catch 释放计费 hold。
             $request = Http::withToken($this->apiKey())
-                ->timeout(120);
+                ->timeout(75);
             if ($ca = self::caBundle()) {
                 $request = $request->withOptions(['verify' => $ca]);
             }

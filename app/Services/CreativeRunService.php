@@ -66,6 +66,7 @@ class CreativeRunService
 
         $this->appendEvent($run, 'run.created', ['type' => $type]);
         PlanCreativeRun::dispatch($run->id);
+        app(QueueWorkerLauncher::class)->kick();
 
         Log::info('creative.run.created', [
             'run_id' => $run->id,
@@ -257,6 +258,7 @@ class CreativeRunService
         foreach ($queuedIds as $itemId) {
             GenerateCreativeItem::dispatch($itemId);
         }
+        app(QueueWorkerLauncher::class)->kick();
 
         Log::info('creative.run.generating', [
             'run_id' => $run->id,

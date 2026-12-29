@@ -28,6 +28,9 @@
         <env name="DB_URL" value=""/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
+        <env name="QUEUE_KICK_ENABLED" value="false"/>
+        <env name="QUEUE_MAX_WORKERS" value="1"/>
+        <env name="QUEUE_WORKER_MAX_RUNTIME" value="300"/>
         <env name="SESSION_DRIVER" value="array"/>
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>

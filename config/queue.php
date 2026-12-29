@@ -127,4 +127,24 @@ return [
         'table' => 'failed_jobs',
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | AI 创作队列：入队即触发 + 并发闸门 + 墙钟守护
+    |--------------------------------------------------------------------------
+    |
+    | 混合模式：派发 Job 后由 QueueWorkerLauncher 在响应发送后主动拉起一次
+    | queue-worker.php，消除 cron 每分钟整分的 0~60s 随机等待；cron 每分钟仍
+    | 保留作兜底。两者共用 queue-worker.php 的 flock 并发闸门，不会叠加并发。
+    |
+    | max_workers   : 同时运行的 worker 进程数上限（共享主机建议 1，串行消费）
+    | max_runtime   : 单个 worker 进程墙钟上限（秒），到达后 SIGTERM→SIGKILL，
+    |                 防止卡死或队列持续有任务时长期占用共享主机资源
+    | kick_enabled  : 是否启用「入队即触发」（测试环境关闭，避免派生真实进程）
+    */
+    'creative_worker' => [
+        'max_workers' => max(1, (int) env('QUEUE_MAX_WORKERS', 1)),
+        'max_runtime' => max(30, (int) env('QUEUE_WORKER_MAX_RUNTIME', 300)),
+        'kick_enabled' => (bool) env('QUEUE_KICK_ENABLED', true),
+    ],
+
 ];
