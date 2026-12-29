@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Exceptions\BillingException;
 use App\Models\ApiConnection;
 use App\Models\ApiProvider;
 use App\Models\Character;
@@ -11,6 +12,7 @@ use App\Models\ImageGeneration;
 use App\Models\MessageCreation;
 use App\Models\User;
 use App\Models\WalletAccount;
+use App\Services\BillingService;
 use App\Services\MessageCreationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -212,6 +214,28 @@ class RbqMediaSupportTest extends TestCase
 
         $file = $response->json('data.file');
         @unlink(storage_path('app/generations/voices/'.$file));
+    }
+
+    public function test_voice_price_is_inactive_until_billing_switch_is_on(): void
+    {
+        [$minimax, $rbq] = $this->seedProviders();
+        $connection = $this->makeConnection($rbq, 'tts', 'tts-1', 100);
+        $billing = app(BillingService::class);
+
+        // Filling unit_price while leaving 启用按量计费 off is the exact production misconfiguration.
+        $connection->update(['billing_enabled' => false]);
+        try {
+            $billing->priceFor('tts-1', 'tts');
+            $this->fail('Expected disabled billing to block the call.');
+        } catch (BillingException $e) {
+            $this->assertStringContainsString('启用按量计费', $e->getMessage());
+            $this->assertStringContainsString('TTS模型管理', $e->getMessage());
+        }
+
+        $connection->update(['billing_enabled' => true]);
+        $price = $billing->priceFor('tts-1', 'tts');
+        $this->assertTrue((bool) $price->is_active);
+        $this->assertEqualsWithDelta(0.01, (float) $price->unit_price, 0.000001);
     }
 
     public function test_message_level_image_and_voice_use_the_selected_rbq_connections(): void

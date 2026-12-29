@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Exceptions\BillingException;
 use App\Models\AiBillingRecord;
 use App\Models\AiModelPrice;
+use App\Models\ApiConnection;
 use App\Models\CoinLot;
 use App\Models\User;
 use App\Models\WalletAccount;
@@ -36,6 +37,29 @@ class BillingService
         if (! $price) {
             $label = ['chat' => '对话', 'image' => '生图', 'tts' => '语音'][$modelType] ?? $modelType;
             $menu = ['chat' => '对话模型管理', 'image' => '生图模型管理', 'tts' => 'TTS模型管理'][$modelType] ?? '模型管理';
+
+            // 常见误配置：已经填了价格，但没打开「启用按量计费」开关，价格同步任务会把它保持为未启用。
+            // 这时直接抛出「尚未配置价格」会让人误以为价格没保存，明确提示管理员应该检查哪个开关。
+            $priceFilledButDisabled = ApiConnection::query()
+                ->where('model_type', $modelType)
+                ->where('default_model', $model)
+                ->where('status', 'active')
+                ->where('billing_enabled', false)
+                ->where(function ($query) use ($modelType): void {
+                    if ($modelType === 'chat') {
+                        $query->where('input_price', '>', 0)->orWhere('output_price', '>', 0);
+                    } else {
+                        $query->where('unit_price', '>', 0);
+                    }
+                })
+                ->exists();
+            if ($priceFilledButDisabled) {
+                throw new BillingException(
+                    "模型「{$model}」已填写单价，但对应模型连接的「启用按量计费」开关尚未打开，价格未生效；请联系管理员在后台「{$menu}」编辑该模型，打开开关并保存后再试。",
+                    503,
+                );
+            }
+
             throw new BillingException("模型「{$model}」尚未配置启用的{$label}计费价格，请联系管理员在后台「{$menu}」中填写后再试。", 503);
         }
 
