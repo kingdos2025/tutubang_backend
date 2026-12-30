@@ -11,6 +11,7 @@ use App\Models\MessageCreation;
 use App\Models\User;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Throwable;
@@ -415,41 +416,72 @@ PROMPT;
             }
 
             $httpStartedAt = microtime(true);
-            $response = $request->post(rtrim((string) $connection->base_url, '/').'/chat/completions', [
-                'model' => $model,
-                'messages' => $messages,
-                'temperature' => 0.35,
-                'max_tokens' => $maxTokens,
-                'stream' => false,
-            ]);
+            $modelMessages = $messages;
+            $compiledText = '';
+            $parsed = null;
+            $compileAttempts = 2;
+            for ($compileAttempt = 1; $compileAttempt <= $compileAttempts; $compileAttempt++) {
+                $requestMessages = $messages;
+                if ($compileAttempt > 1) {
+                    // 有些上游模型会把 JSON 包在代码块或额外解释里，甚至带尾逗号/未转义换行。
+                    // 第一次失败时用一句纠正提示重试一次；同一笔计费在解析成功后才结算。
+                    $requestMessages[] = [
+                        'role' => 'user',
+                        'content' => '上一次回复无法解析为合法 JSON。请重新只输出一个 JSON 对象：以 { 开头、以 } 结尾；不要 Markdown 代码块或解释；字符串内不要使用字面换行或尾逗号；必须包含 prompt、negative、summary 三个字段。',
+                    ];
+                }
+                $response = $request->post(rtrim((string) $connection->base_url, '/').'/chat/completions', [
+                    'model' => $model,
+                    'messages' => $requestMessages,
+                    'temperature' => $compileAttempt > 1 ? 0.15 : 0.35,
+                    'max_tokens' => $maxTokens,
+                    'stream' => false,
+                ]);
 
-            $json = $response->json();
-            if (! $response->successful()) {
-                throw new \RuntimeException($this->upstreamError(is_array($json) ? $json : [], $response->status()));
-            }
-            if (! is_array($json)) {
-                throw new \RuntimeException('提示词编译模型返回了无法解析的响应');
-            }
-            if (! empty($json['base_resp']['status_code'])) {
-                throw new \RuntimeException((string) ($json['base_resp']['status_msg'] ?? '提示词编译模型返回错误'));
-            }
-            if (isset($json['error'])) {
-                $err = $json['error'];
-                throw new \RuntimeException(is_array($err)
-                    ? (string) ($err['message'] ?? '提示词编译模型返回错误')
-                    : (string) $err);
-            }
+                $json = $response->json();
+                if (! $response->successful()) {
+                    throw new \RuntimeException($this->upstreamError(is_array($json) ? $json : [], $response->status()));
+                }
+                if (! is_array($json)) {
+                    throw new \RuntimeException('提示词编译模型返回了无法解析的响应');
+                }
+                if (! empty($json['base_resp']['status_code'])) {
+                    throw new \RuntimeException((string) ($json['base_resp']['status_msg'] ?? '提示词编译模型返回错误'));
+                }
+                if (isset($json['error'])) {
+                    $err = $json['error'];
+                    throw new \RuntimeException(is_array($err)
+                        ? (string) ($err['message'] ?? '提示词编译模型返回错误')
+                        : (string) $err);
+                }
 
-            $compiledText = $json['choices'][0]['message']['content'] ?? null;
-            if (is_array($compiledText)) {
-                $compiledText = collect($compiledText)->map(fn ($part): string => is_array($part) ? (string) ($part['text'] ?? '') : (string) $part)->implode('');
-            }
-            if (! is_string($compiledText) || trim($compiledText) === '') {
-                throw new \RuntimeException('提示词编译模型没有返回内容');
-            }
-            $parsed = $this->decodeImagePromptJson($compiledText);
-            if (! is_array($parsed)) {
-                throw new \RuntimeException('提示词编译结果不是有效 JSON，请重试');
+                $compiledText = $json['choices'][0]['message']['content'] ?? null;
+                if (is_array($compiledText)) {
+                    $compiledText = collect($compiledText)->map(fn ($part): string => is_array($part) ? (string) ($part['text'] ?? '') : (string) $part)->implode('');
+                }
+                if (! is_string($compiledText) || trim($compiledText) === '') {
+                    throw new \RuntimeException('提示词编译模型没有返回内容');
+                }
+                $parsed = $this->decodeImagePromptJson($compiledText);
+                if (is_array($parsed) && trim((string) ($parsed['prompt'] ?? '')) !== '') {
+                    $modelMessages = $requestMessages;
+                    break;
+                }
+                Log::warning('image_prompt.invalid_json', [
+                    'attempt' => $compileAttempt,
+                    'provider' => $connection->provider,
+                    'model' => $model,
+                    'finish_reason' => $json['choices'][0]['finish_reason'] ?? null,
+                    'length' => strlen($compiledText),
+                    'preview' => mb_substr($compiledText, 0, 600),
+                    'tail' => mb_substr($compiledText, -200),
+                ]);
+                if ($compileAttempt >= $compileAttempts) {
+                    if (! is_array($parsed)) {
+                        throw new \RuntimeException('提示词编译结果不是有效 JSON，请重试');
+                    }
+                    throw new \RuntimeException('提示词编译结果缺少 prompt 字段，请重试');
+                }
             }
 
             $prompt = trim((string) ($parsed['prompt'] ?? ''));
@@ -468,7 +500,7 @@ PROMPT;
             $usage = is_array($json['usage'] ?? null) ? $this->billing->normalizeUpstreamUsage($json['usage']) : null;
             if (! $usage || (($usage['input_tokens'] + $usage['output_tokens']) === 0)) {
                 $usage = [
-                    'input_tokens' => $this->billing->estimateMessagesTokens($messages),
+                    'input_tokens' => $this->billing->estimateMessagesTokens($modelMessages),
                     'cached_input_tokens' => 0,
                     'cache_write_tokens' => 0,
                     'output_tokens' => $this->billing->estimateTextTokens($compiledText),
@@ -509,7 +541,7 @@ PROMPT;
                 try {
                     if ($timedOut) {
                         $this->billing->settleTimeout($billingRecord->id, [
-                            'input_tokens' => $this->billing->estimateMessagesTokens($messages),
+                        'input_tokens' => $this->billing->estimateMessagesTokens($modelMessages),
                             'cached_input_tokens' => 0,
                             'cache_write_tokens' => 0,
                             'output_tokens' => 0,
@@ -533,23 +565,113 @@ PROMPT;
 
     protected function decodeImagePromptJson(string $content): ?array
     {
-        $raw = trim($content);
-        $raw = preg_replace('/^```(?:json)?\s*/i', '', $raw) ?? $raw;
-        $raw = preg_replace('/\s*```$/i', '', $raw) ?? $raw;
-        $decoded = json_decode($raw, true);
-        if (is_array($decoded)) {
-            return $decoded;
+        $raw = ltrim(trim($content), "\xEF\xBB\xBF");
+        // 去掉任意位置的 Markdown 代码块标记；不把代码块之外的解释文字一起丢给 json_decode。
+        $plain = preg_replace('/```(?:json)?/i', '', $raw) ?? $raw;
+        $candidates = [$raw, trim($plain)];
+
+        // 按括号配对提取完整 JSON 对象，兼容 JSON 前后夹带解释或有多个对象的情况。
+        $length = strlen($plain);
+        for ($i = 0; $i < $length; $i++) {
+            if ($plain[$i] !== '{') {
+                continue;
+            }
+            $depth = 0;
+            $inString = false;
+            $escaped = false;
+            for ($j = $i; $j < $length; $j++) {
+                $char = $plain[$j];
+                if ($inString) {
+                    if ($escaped) {
+                        $escaped = false;
+                    } elseif ($char === '\\') {
+                        $escaped = true;
+                    } elseif ($char === '"') {
+                        $inString = false;
+                    }
+                    continue;
+                }
+                if ($char === '"') {
+                    $inString = true;
+                } elseif ($char === '{') {
+                    $depth++;
+                } elseif ($char === '}') {
+                    $depth--;
+                    if ($depth === 0) {
+                        $candidates[] = substr($plain, $i, $j - $i + 1);
+                        $i = $j;
+                        break;
+                    }
+                }
+            }
         }
-        $start = strpos($raw, '{');
-        $end = strrpos($raw, '}');
-        if ($start !== false && $end !== false && $end > $start) {
-            $decoded = json_decode(substr($raw, $start, $end - $start + 1), true);
+
+        foreach (array_unique($candidates) as $candidate) {
+            $decoded = $this->decodeJsonCandidate($candidate);
             if (is_array($decoded)) {
                 return $decoded;
             }
         }
 
         return null;
+    }
+
+    /**
+     * 严格 json_decode 失败后，修复 LLM 常见的两种格式瑕疵再试：
+     * 闭合括号前的尾逗号、字符串内部的裸换行 / 制表符等控制字符。
+     */
+    protected function decodeJsonCandidate(string $candidate): ?array
+    {
+        $candidate = trim($candidate);
+        $decoded = json_decode($candidate, true);
+        if (is_array($decoded)) {
+            return $decoded;
+        }
+        $repaired = preg_replace('/,\s*([}\]])/s', '$1', $candidate) ?? $candidate;
+        $repaired = $this->escapeControlCharsInJsonStrings($repaired);
+        $decoded = json_decode($repaired, true);
+
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /** 只转义 JSON 字符串内部的裸控制字符，不触碰字符串外的结构。 */
+    protected function escapeControlCharsInJsonStrings(string $json): string
+    {
+        $out = '';
+        $inString = false;
+        $escaped = false;
+        $length = strlen($json);
+        for ($i = 0; $i < $length; $i++) {
+            $char = $json[$i];
+            if ($inString) {
+                if ($escaped) {
+                    $escaped = false;
+                    $out .= $char;
+                } elseif ($char === '\\') {
+                    $escaped = true;
+                    $out .= $char;
+                } elseif ($char === '"') {
+                    $inString = false;
+                    $out .= $char;
+                } elseif (ord($char) < 0x20) {
+                    $out .= match ($char) {
+                        "\n" => '\n',
+                        "\r" => '\r',
+                        "\t" => '\t',
+                        default => sprintf('\u%04x', ord($char)),
+                    };
+                } else {
+                    $out .= $char;
+                }
+            } else {
+                if ($char === '"') {
+                    $inString = true;
+                }
+                $out .= $char;
+            }
+        }
+
+        return $out;
     }
 
     /** 生图：使用指定或自动编译的提示词调用当前可用的生图模型连接。 */
