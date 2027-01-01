@@ -95,6 +95,10 @@ class ChatDebuggerController extends ApiController
         $data = $this->row($log);
         $data['request'] = is_array($log->request_payload) ? $log->request_payload : [];
         $data['request_options'] = is_array($log->request_options) ? $log->request_options : [];
+        $data['response'] = [
+            'content' => $log->response_content,
+            'reasoning_content' => $log->response_reasoning,
+        ];
 
         return $this->success($data);
     }

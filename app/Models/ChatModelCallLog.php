@@ -5,10 +5,12 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * 对话调试器记录：一次真实上游模型调用的最终提示词、请求参数与结果摘要。
+ * 对话调试器记录：一次真实上游模型调用的最终提示词、请求参数、完整输出与结果摘要。
  *
  * @property array|null $request_payload
  * @property array|null $request_options
+ * @property string|null $response_content
+ * @property string|null $response_reasoning
  */
 class ChatModelCallLog extends Model
 {

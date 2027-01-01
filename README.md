@@ -74,11 +74,11 @@ Hostinger 托管站点自动同步仓库。
 
 ## 对话调试器（仅超级管理员）
 
-- 新表 `chat_model_call_logs`：每次真实调用对话模型（发送消息 / 重新生成）记录完整上游请求体 `request_payload`（含 `PromptAssemblyService` 组装后的最终 `messages`）、去掉 `messages` 后的参数 `request_options`、模型 / 预设 / 会话 / 调用者快照、消息数、提示词字符数、状态、耗时、tokens、费用与错误摘要。不记录 API Key、请求头或上游地址。
+- 新表 `chat_model_call_logs`：每次真实调用对话模型（发送消息 / 重新生成）记录完整上游请求体 `request_payload`（含 `PromptAssemblyService` 组装后的最终 `messages`）、去掉 `messages` 后的参数 `request_options`、本次实际返回的完整输出 `response_content` 与可选思考内容 `response_reasoning`、模型 / 预设 / 会话 / 调用者快照、消息数、提示词字符数、状态、耗时、tokens、费用与错误摘要。失败或手动停止时也保留已收到的部分输出；旧记录没有输出字段时前端按“未记录输出”展示。不记录 API Key、请求头或上游地址。
 - `ChatController::send()` / `regenerate()` 在计费预授权成功后通过 `ChatModelCallLogger` 写入 pending 记录，`relayUpstream()` 在 `completed / failed / stopped` 时回填结果；记录功能故障只写日志，不影响正常对话。
 - 读取接口（`auth:sanctum + active + admin + super_admin`，控制器内再校验一次）：
   - `GET /api/v1/admin/debugger/model-calls`：分页摘要，支持 `session_id`、`status`、`call_type`、`model`、`search`、`page`、`per_page`（≤100）。
-  - `GET /api/v1/admin/debugger/model-calls/{id}`：单次调用详情，含完整最终请求 `request` 与 `request_options`。
+  - `GET /api/v1/admin/debugger/model-calls/{id}`：单次调用详情，含完整最终请求 `request`、`request_options` 与完整输出 `response`（`content` / `reasoning_content`）。
 - 仅 `role=super_admin` 可访问；普通 `admin`、`creator`、`user` 均返回 403。管理台「对话管理」里的「提示词调试」入口也只对超管显示，并自动按当前会话筛选。
 - 管理员彻底删除会话（`DELETE /api/v1/admin/chats/{id}`）时，同一事务内物理清除该会话的全部调试记录。
 

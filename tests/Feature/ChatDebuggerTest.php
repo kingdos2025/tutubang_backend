@@ -50,6 +50,8 @@ class ChatDebuggerTest extends TestCase
         $this->assertNotNull($log->finished_at);
         $this->assertSame(2, $log->message_count);
         $this->assertSame(19, $log->total_tokens);
+        $this->assertSame('调试回复', $log->response_content);
+        $this->assertSame('先想一下再回答', $log->response_reasoning);
         $this->assertSame(0.55, $log->request_payload['temperature']);
         $this->assertSame(512, $log->request_payload['max_tokens']);
         $this->assertTrue($log->request_payload['stream']);
@@ -74,6 +76,8 @@ class ChatDebuggerTest extends TestCase
         $latest = ChatModelCallLog::query()->orderByDesc('id')->firstOrFail();
         $this->assertSame('regenerate', $latest->call_type);
         $this->assertSame('completed', $latest->status);
+        $this->assertSame('调试回复', $latest->response_content);
+        $this->assertSame('先想一下再回答', $latest->response_reasoning);
         $this->assertSame(
             [
                 ['role' => 'system', 'content' => '系统：你是调试助手。'],
@@ -100,6 +104,8 @@ class ChatDebuggerTest extends TestCase
         $this->assertSame('failed', $log->status);
         $this->assertStringContainsString('上游接口返回 HTTP 500', (string) $log->error_message);
         $this->assertSame('会失败的消息', $log->request_payload['messages'][1]['content'] ?? null);
+        $this->assertNull($log->response_content);
+        $this->assertNull($log->response_reasoning);
         $this->assertNotNull($log->finished_at);
         $this->assertDatabaseHas('chat_messages', [
             'session_id' => $session->id,
@@ -142,7 +148,9 @@ class ChatDebuggerTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.id', $log->id)
             ->assertJsonPath('data.request.messages.0.content', 'system final prompt')
-            ->assertJsonPath('data.request.messages.1.content', 'user final prompt');
+            ->assertJsonPath('data.request.messages.1.content', 'user final prompt')
+            ->assertJsonPath('data.response.content', 'complete model output')
+            ->assertJsonPath('data.response.reasoning_content', 'complete reasoning trace');
     }
 
     public function test_list_supports_filters_search_and_force_delete_purges_logs(): void
@@ -303,6 +311,9 @@ class ChatDebuggerTest extends TestCase
             ],
             'total_tokens' => 30,
             'output_chars' => 20,
+            'reasoning_chars' => 24,
+            'response_content' => 'complete model output',
+            'response_reasoning' => 'complete reasoning trace',
             'finished_at' => now(),
         ], $overrides));
     }
@@ -312,7 +323,13 @@ class ChatDebuggerTest extends TestCase
         $delta = json_encode([
             'model' => 'debug-model',
             'choices' => [
-                ['delta' => ['content' => $content], 'finish_reason' => null],
+                [
+                    'delta' => [
+                        'reasoning_content' => '先想一下再回答',
+                        'content' => $content,
+                    ],
+                    'finish_reason' => null,
+                ],
             ],
         ], JSON_UNESCAPED_UNICODE);
         $done = json_encode([

@@ -1292,6 +1292,8 @@ class ChatController extends ApiController
             'finish_reason' => $finishReason,
             'output_chars' => mb_strlen($content),
             'reasoning_chars' => mb_strlen($reasoning),
+            'response_content' => $content !== '' ? $content : null,
+            'response_reasoning' => $reasoning !== '' ? $reasoning : null,
             'error_message' => $error !== null && $error !== '' ? $error : null,
             'finished_at' => now(),
         ]);

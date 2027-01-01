@@ -11,7 +11,8 @@ use Illuminate\Support\Facades\Log;
 /**
  * 对话调试器旁路记录器。
  *
- * 只记录真正发往上游的 payload（PromptAssemblyService 组装后的 messages），
+ * 记录真正发往上游的 payload（PromptAssemblyService 组装后的 messages）、
+ * 本次调用实际返回的完整正文 / 思考内容，以及结果摘要；
  * 不记录 API Key、请求头或上游地址。记录失败绝不能影响正常对话。
  */
 class ChatModelCallLogger
@@ -100,6 +101,8 @@ class ChatModelCallLogger
                 'finish_reason',
                 'output_chars',
                 'reasoning_chars',
+                'response_content',
+                'response_reasoning',
                 'error_message',
                 'finished_at',
             ];
