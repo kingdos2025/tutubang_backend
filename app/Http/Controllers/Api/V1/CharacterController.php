@@ -13,6 +13,7 @@ use App\Services\TaskProgressService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -311,31 +312,58 @@ class CharacterController extends CrudController
      *
      * 支持：
      * - multipart/form-data 上传 file：.png（读取 ccv3 / chara 元数据并保存原图为头像）或 .json；
+     * - multipart/form-data 上传 content_compressed（gzip / zlib 压缩的 JSON）+ 可选 avatar（PNG/JPEG/WebP）：
+     *   前端对体积较大的角色卡先压缩元数据再上传，显著减小请求体积，避免慢网络下上传超时；
      * - JSON 请求体 content：Chara Card V1 / V2 / V3 JSON 文本（兼容旧版粘贴导入）。
      */
     public function import(Request $request, CharacterCardImportService $importer): JsonResponse
     {
         $this->authorizeWrite();
         $data = $request->validate([
-            'content' => 'required_without:file|string',
+            'content' => 'required_without_all:file,content_compressed|string',
             // 线上 PHP 允许 256MB；部分 Chub PNG 角色卡超过 20MB，放宽到 64MB 以保留原图与内嵌元数据
             'file' => 'nullable|file|max:65536',
+            // 压缩后的角色卡 JSON（gzip 或 zlib），压缩前最大 64MB，避免异常数据展开后占满内存
+            'content_compressed' => 'required_without_all:file,content|file|max:65536',
+            'avatar' => 'nullable|file|mimetypes:image/png,image/jpeg,image/webp|max:20480',
             'name' => 'nullable|string|max:191',
         ]);
 
         $upload = $request->file('file');
-        $raw = $upload
-            ? (string) file_get_contents($upload->getRealPath())
-            : (string) $data['content'];
+        $compressed = $request->file('content_compressed');
+        $avatar = $request->file('avatar');
+
+        if ($upload) {
+            $raw = (string) file_get_contents($upload->getRealPath());
+            $isPng = str_starts_with($raw, "\x89PNG\r\n\x1a\n");
+            $originalName = pathinfo($upload->getClientOriginalName(), PATHINFO_FILENAME);
+        } elseif ($compressed) {
+            $raw = $this->decodeCompressedCard($compressed);
+            $isPng = false;
+            $originalName = null;
+        } else {
+            $raw = (string) $data['content'];
+            $isPng = false;
+            $originalName = null;
+        }
 
         if ($raw === '') {
             return $this->fail('角色卡文件内容为空', 422);
         }
 
-        $isPng = str_starts_with($raw, "\x89PNG\r\n\x1a\n");
-        $originalName = $upload
-            ? pathinfo($upload->getClientOriginalName(), PATHINFO_FILENAME)
-            : null;
+        $avatarRaw = null;
+        $avatarExt = null;
+        if ($avatar) {
+            $avatarRaw = (string) file_get_contents($avatar->getRealPath());
+            $avatarExt = match ($avatar->getMimeType()) {
+                'image/png' => 'png',
+                'image/jpeg' => 'jpg',
+                'image/webp' => 'webp',
+                default => throw ValidationException::withMessages([
+                    'avatar' => ['头像仅支持 PNG / JPEG / WebP 图片'],
+                ]),
+            };
+        }
 
         try {
             $result = $importer->importFromRaw(
@@ -345,6 +373,8 @@ class CharacterController extends CrudController
                 $this->user()?->id,
                 $this->tenantId(),
                 $data['name'] ?? null,
+                $avatarRaw,
+                $avatarExt,
             );
         } catch (InvalidArgumentException $e) {
             return $this->fail($e->getMessage(), 422);
@@ -367,11 +397,37 @@ class CharacterController extends CrudController
     }
 
     /**
+     * 解压前端上传的角色卡 JSON（gzip 或 zlib；解压上限 64MB）。
+     */
+    private function decodeCompressedCard(UploadedFile $file): string
+    {
+        $bytes = (string) $file->get();
+        $limit = 64 * 1024 * 1024;
+
+        if (str_starts_with($bytes, "\x1f\x8b")) {
+            $decoded = @gzdecode($bytes, $limit);
+        } else {
+            $decoded = @gzuncompress($bytes, $limit);
+            if ($decoded === false) {
+                $decoded = @gzinflate($bytes, $limit);
+            }
+        }
+
+        if (! is_string($decoded) || $decoded === '') {
+            throw ValidationException::withMessages([
+                'content_compressed' => ['角色卡压缩数据无法解压，请重新选择文件'],
+            ]);
+        }
+
+        return $decoded;
+    }
+
+    /**
      * 角色卡头像 / 封面图（导入的 PNG 原图，公开只读，随机 UUID 文件名）。
      */
     public function avatarFile(string $file): BinaryFileResponse|JsonResponse
     {
-        if (! preg_match('/^[a-f0-9-]{36}\.png$/i', $file)) {
+        if (! preg_match('/^[a-f0-9-]{36}\.(png|jpe?g|webp)$/i', $file)) {
             return $this->fail('文件不存在', 404);
         }
 
@@ -380,8 +436,15 @@ class CharacterController extends CrudController
             return $this->fail('文件不存在', 404);
         }
 
+        $mime = match (strtolower(pathinfo($file, PATHINFO_EXTENSION))) {
+            'png' => 'image/png',
+            'jpg', 'jpeg' => 'image/jpeg',
+            'webp' => 'image/webp',
+            default => 'application/octet-stream',
+        };
+
         return response()->file($path, [
-            'Content-Type' => 'image/png',
+            'Content-Type' => $mime,
             'Content-Disposition' => 'inline; filename="'.$file.'"',
             'Cache-Control' => 'public, max-age=2592000',
         ]);

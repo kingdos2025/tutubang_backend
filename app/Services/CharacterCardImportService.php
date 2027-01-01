@@ -26,9 +26,11 @@ class CharacterCardImportService
     /**
      * 从原始文件内容导入角色卡。
      *
+     * @param  string|null  $avatarRaw  可选：独立上传的头像图片二进制内容（配合 JSON 卡内容使用）
+     * @param  string|null  $avatarExt  头像扩展名（png / jpg / webp）；PNG 角色卡始终保存原 PNG 为头像
      * @return array{character: Character, world_book: ?WorldBook, entries_count: int}
      */
-    public function importFromRaw(string $raw, bool $isPng, ?string $originalName, ?int $creatorId, ?int $tenantId, ?string $overrideName = null): array
+    public function importFromRaw(string $raw, bool $isPng, ?string $originalName, ?int $creatorId, ?int $tenantId, ?string $overrideName = null, ?string $avatarRaw = null, ?string $avatarExt = null): array
     {
         $decoded = $isPng ? $this->extractCardFromPng($raw) : $this->decodeJson($raw);
         if (! is_array($decoded)) {
@@ -45,11 +47,22 @@ class CharacterCardImportService
 
         $avatarPath = null;
         if ($isPng) {
-            $avatarFile = Str::uuid()->toString().'.png';
+            $avatarBytes = $raw;
+            $avatarExtension = 'png';
+        } elseif (is_string($avatarRaw) && $avatarRaw !== '') {
+            $avatarBytes = $avatarRaw;
+            $avatarExtension = $this->normalizeAvatarExtension($avatarExt);
+        } else {
+            $avatarBytes = null;
+            $avatarExtension = null;
+        }
+
+        if ($avatarBytes !== null && $avatarExtension !== null) {
+            $avatarFile = Str::uuid()->toString().'.'.$avatarExtension;
             $dir = storage_path('app/characters');
             File::ensureDirectoryExists($dir);
             $avatarPath = $dir.DIRECTORY_SEPARATOR.$avatarFile;
-            if (@file_put_contents($avatarPath, $raw) === false) {
+            if (@file_put_contents($avatarPath, $avatarBytes) === false) {
                 throw new InvalidArgumentException('无法保存角色卡图片，请稍后重试');
             }
             // 存相对路径，前端 / 导出逻辑按当前 API 域名解析，避免部署域名或协议变化导致图片失效。
@@ -103,6 +116,16 @@ class CharacterCardImportService
         }
 
         return $result;
+    }
+
+    private function normalizeAvatarExtension(?string $extension): string
+    {
+        return match (strtolower((string) $extension)) {
+            'png' => 'png',
+            'jpg', 'jpeg' => 'jpg',
+            'webp' => 'webp',
+            default => throw new InvalidArgumentException('不支持的图片格式（仅支持 PNG / JPEG / WebP）'),
+        };
     }
 
     /** @return array<string, mixed>|null */
