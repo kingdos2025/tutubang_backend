@@ -25,7 +25,8 @@ return [
 
     // 对话输出 token 上限（用于把预授权控制在可预测范围）。
     'max_output_tokens' => 4096,
-    'default_max_output_tokens' => 1024,
+    // 推理模型会先消耗思考 token；默认值需给正文留出空间，否则思考阶段就可能耗尽额度导致空回复。
+    'default_max_output_tokens' => 4096,
     'translation_max_output_tokens' => 4096,
     // 提示词编译同样可能由思考模型执行：max_tokens 同时约束思考 + JSON 输出，预留 4096 防止空内容。
     'image_prompt_max_tokens' => 4096,

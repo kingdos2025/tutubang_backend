@@ -22,6 +22,7 @@ class ChatMessageResource extends JsonResource
             'provider' => $this->provider,
             'latency_ms' => $this->latency_ms,
             'status' => $this->status,
+            'error' => $this->error,
             'meta' => $this->meta,
             'creations' => $this->whenLoaded(
                 'creations',

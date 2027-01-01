@@ -5,10 +5,12 @@ namespace App\Http\Controllers\Api\V1\Admin;
 use App\Events\ResourceChanged;
 use App\Http\Controllers\Api\V1\ApiController;
 use App\Models\ChatMessage;
+use App\Models\ChatModelCallLog;
 use App\Models\ChatSession;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * 管理台：用户对话管理。
@@ -143,6 +145,7 @@ class ChatController extends ApiController
                 'content' => $message->content,
                 'reasoning_content' => $message->reasoning_content,
                 'status' => $message->status,
+                'error' => $message->error,
                 'model' => $message->model,
                 'provider' => $message->provider,
                 'tokens' => (int) $message->tokens,
@@ -168,6 +171,10 @@ class ChatController extends ApiController
         DB::transaction(function () use ($session): void {
             // ChatMessage 没有 SoftDeletes，这里直接物理删除全部消息。
             $session->messages()->delete();
+            // 对话调试记录同样包含完整提示词与历史消息，彻底删除会话时一并物理清除。
+            if (Schema::hasTable('chat_model_call_logs')) {
+                ChatModelCallLog::where('chat_session_id', $session->id)->delete();
+            }
             // 绕过 SoftDeletes，把会话记录本身从 chat_sessions 中物理删除。
             $session->forceDelete();
         });

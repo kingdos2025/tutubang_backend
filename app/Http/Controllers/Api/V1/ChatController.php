@@ -11,11 +11,13 @@ use App\Models\ApiConnection;
 use App\Models\AiBillingRecord;
 use App\Models\Character;
 use App\Models\ChatMessage;
+use App\Models\ChatModelCallLog;
 use App\Models\ChatSession;
 use App\Models\ModelPreset;
 use App\Models\WorldBook;
 use App\Services\PersonaService;
 use App\Services\BillingService;
+use App\Services\ChatModelCallLogger;
 use App\Services\PromptAssemblyService;
 use App\Services\TaskProgressService;
 use Illuminate\Http\JsonResponse;
@@ -589,7 +591,7 @@ class ChatController extends ApiController
             }
         }
         $maxLimit = max(1, (int) config('billing.max_output_tokens', 4096));
-        $defaultMax = min($maxLimit, max(1, (int) config('billing.default_max_output_tokens', 1024)));
+        $defaultMax = min($maxLimit, max(1, (int) config('billing.default_max_output_tokens', 4096)));
         $maxTokens = $parameters['openai_max_tokens'] ?? $parameters['max_tokens'] ?? null;
         $payload['max_tokens'] = (is_numeric($maxTokens) && (int) $maxTokens > 0)
             ? min((int) $maxTokens, $maxLimit)
@@ -681,8 +683,18 @@ class ChatController extends ApiController
         // 真实动作推进任务：每发一条消息，chat_count 类任务进度 +1（达到目标 → 可领取）
         app(TaskProgressService::class)->bump($this->user(), 'chat_count', 1);
 
-        return response()->stream(function () use ($session, $connection, $payload, $billing): void {
-            $this->relayUpstream($session, $connection, $payload, $billing);
+        // 对话调试器：记录真正发给上游的最终请求体（仅超级管理员可查看）。
+        $callLog = app(ChatModelCallLogger::class)->start(
+            $session,
+            $connection,
+            $payload,
+            'send',
+            $userMessage->id,
+            $options['preset'] ?? null,
+        );
+
+        return response()->stream(function () use ($session, $connection, $payload, $billing, $callLog): void {
+            $this->relayUpstream($session, $connection, $payload, $billing, $callLog);
         }, 200, $this->sseHeaders());
     }
 
@@ -753,8 +765,17 @@ class ChatController extends ApiController
             return $this->errorStream($e->getMessage());
         }
 
-        return response()->stream(function () use ($session, $connection, $payload, $billing): void {
-            $this->relayUpstream($session, $connection, $payload, $billing);
+        $callLog = app(ChatModelCallLogger::class)->start(
+            $session,
+            $connection,
+            $payload,
+            'regenerate',
+            $lastUser->id,
+            $options['preset'] ?? null,
+        );
+
+        return response()->stream(function () use ($session, $connection, $payload, $billing, $callLog): void {
+            $this->relayUpstream($session, $connection, $payload, $billing, $callLog);
         }, 200, $this->sseHeaders());
     }
 
@@ -804,7 +825,13 @@ class ChatController extends ApiController
      * 只透传 content 与阶段状态：reasoning_content 仅累计后落到数据库列，
      * 不向前端发送推理正文，只在等待响应 / 模型开始思考时发送 thinking 状态事件。
      */
-    protected function relayUpstream(ChatSession $session, ApiConnection $connection, array $payload, ?AiBillingRecord $billing = null): void
+    protected function relayUpstream(
+        ChatSession $session,
+        ApiConnection $connection,
+        array $payload,
+        ?AiBillingRecord $billing = null,
+        ?ChatModelCallLog $callLog = null,
+    ): void
     {
         $startedAt = microtime(true);
         $timeoutSeconds = max(1, (int) config('billing.chat_timeout_seconds', 180));
@@ -966,6 +993,19 @@ class ChatController extends ApiController
             }
         }
 
+        // 思考模型可能在输出额度耗尽时只返回 reasoning_content、没有正文；
+        // 这种情况不能当作成功回复落库，否则前端只会渲染出一个空白气泡。
+        if ($error === null && ! $cancelled && trim($content) === '') {
+            $outputLimit = (int) ($payload['max_tokens'] ?? 0);
+            if (trim($reasoning) !== '') {
+                $error = $finishReason === 'length'
+                    ? '模型在思考阶段用完了输出额度（当前上限 '.$outputLimit.' tokens），没有生成正文。请重试、更换模型，或联系管理员调高最大输出 tokens。'
+                    : '模型只返回了思考过程，没有生成正文。请重新生成或更换模型。';
+            } else {
+                $error = '模型没有返回正文内容。请重新生成或更换模型。';
+            }
+        }
+
         $latency = (int) round((microtime(true) - $startedAt) * 1000);
 
         if ($error !== null && trim($content) === '' && ! $cancelled) {
@@ -999,6 +1039,17 @@ class ChatController extends ApiController
             } else {
                 $this->releaseBillingHold($billing, $error ?: '上游未返回内容', 'failed');
             }
+            $this->finishModelCallLog(
+                $callLog,
+                'failed',
+                $latency,
+                $timedBilling,
+                $failed->id,
+                $finishReason,
+                (string) $error,
+                $content,
+                $reasoning,
+            );
             $this->sse(['type' => 'error', 'message' => $error, 'message_id' => $failed->id, 'timed_out' => $timedOut, 'billing' => $this->billingPayload($timedBilling)]);
 
             return;
@@ -1008,6 +1059,17 @@ class ChatController extends ApiController
             $this->updateSessionAfterReply($session);
             Cache::forget($stopKey);
             $this->releaseBillingHold($billing, '用户取消生成，未产生输出', 'released');
+            $this->finishModelCallLog(
+                $callLog,
+                'stopped',
+                $latency,
+                null,
+                null,
+                $finishReason,
+                null,
+                $content,
+                $reasoning,
+            );
             $this->sse(['type' => 'done', 'message_id' => null, 'finish_reason' => $finishReason, 'stopped' => true]);
 
             return;
@@ -1059,6 +1121,17 @@ class ChatController extends ApiController
         $this->addSessionBillingTotals($session, $billedRecord);
         $this->broadcastMessage($session, $assistant);
         Cache::forget($stopKey);
+        $this->finishModelCallLog(
+            $callLog,
+            $cancelled ? 'stopped' : ($error !== null ? 'failed' : 'completed'),
+            $latency,
+            $billedRecord,
+            $assistant->id,
+            $finishReason,
+            $error,
+            $content,
+            $reasoning,
+        );
 
         if ($error !== null) {
             $this->sse([
@@ -1120,6 +1193,39 @@ class ChatController extends ApiController
             'total_tokens' => (int) $freshSession->total_tokens + (int) $record->total_tokens,
             'total_cost' => (float) $freshSession->total_cost + (float) $record->revenue_usd,
         ])->save();
+    }
+
+    /**
+     * 补齐对话调试记录的结果摘要；不影响已经返回给用户的流式结果。
+     */
+    protected function finishModelCallLog(
+        ?ChatModelCallLog $callLog,
+        string $status,
+        int $latency,
+        ?AiBillingRecord $record,
+        ?int $assistantMessageId,
+        ?string $finishReason,
+        ?string $error,
+        string $content,
+        string $reasoning,
+    ): void {
+        if (! $callLog) {
+            return;
+        }
+
+        $settled = $record && $record->status === 'settled';
+        app(ChatModelCallLogger::class)->finish($callLog, [
+            'status' => $status,
+            'assistant_message_id' => $assistantMessageId,
+            'latency_ms' => $latency,
+            'total_tokens' => $record ? (int) $record->total_tokens : 0,
+            'cost' => $settled ? (float) $record->revenue_usd : null,
+            'finish_reason' => $finishReason,
+            'output_chars' => mb_strlen($content),
+            'reasoning_chars' => mb_strlen($reasoning),
+            'error_message' => $error !== null && $error !== '' ? $error : null,
+            'finished_at' => now(),
+        ]);
     }
 
     protected function releaseBillingHold(?AiBillingRecord $billing, string $error, string $status = 'failed'): void

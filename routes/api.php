@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\Admin\MediaUploadController as AdminMediaUploadC
 use App\Http\Controllers\Api\V1\Admin\BillingRecordController as AdminBillingRecordController;
 use App\Http\Controllers\Api\V1\AchievementController;
 use App\Http\Controllers\Api\V1\Admin\ChatController as AdminChatController;
+use App\Http\Controllers\Api\V1\Admin\ChatDebuggerController;
 use App\Http\Controllers\Api\V1\Admin\CharacterTaxonomyController as AdminCharacterTaxonomyController;
 use App\Http\Controllers\Api\V1\Admin\CharacterPlayGuideController as AdminCharacterPlayGuideController;
 use App\Http\Controllers\Api\V1\AdminAuditLogController;
@@ -244,6 +245,13 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
             Route::get('chats', [AdminChatController::class, 'index']);
             Route::get('chats/{id}', [AdminChatController::class, 'show'])->whereNumber('id');
             Route::delete('chats/{id}', [AdminChatController::class, 'destroy'])->whereNumber('id');
+
+            // 对话调试器：仅超级管理员可读取每次模型调用实际使用的最终提示词与请求参数。
+            Route::prefix('debugger')->middleware('super_admin')->group(function (): void {
+                Route::get('model-calls', [ChatDebuggerController::class, 'index']);
+                Route::get('model-calls/{id}', [ChatDebuggerController::class, 'show'])->whereNumber('id');
+            });
+
             Route::post('notifications', [CommunityController::class, 'notify']);
             Route::get('audit-logs', [AdminAuditLogController::class, 'index']);
         });
