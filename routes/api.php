@@ -82,6 +82,7 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
     Route::middleware(['auth:sanctum', 'active'])->group(function () use ($deployKeyValid): void {
         Route::get('tags', [CharacterController::class, 'tags']);
         Route::post('characters/import', [CharacterController::class, 'import']);
+        Route::post('characters/batch-delete', [CharacterController::class, 'batchDestroy']);
         Route::post('characters/{character}/publish', [CharacterController::class, 'publish']);
         Route::post('characters/{character}/unpublish', [CharacterController::class, 'unpublish']);
         Route::get('characters/{character}/voice', [CharacterVoiceController::class, 'show']);

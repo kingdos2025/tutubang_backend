@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -192,6 +193,52 @@ class CharacterController extends CrudController
         if (! $user || (! $user->isAdmin() && (int) $character->creator_id !== (int) $user->id)) {
             abort(403, '只能管理自己的角色卡');
         }
+    }
+
+    /**
+     * 批量删除角色卡：仅管理员或角色所有者可操作，单次最多 100 张。
+     * 全部校验通过后在事务内统一删除，任一角色不存在或无权操作时不产生部分删除。
+     */
+    public function batchDestroy(Request $request): JsonResponse
+    {
+        $this->authorizeWrite();
+        $data = $request->validate([
+            'ids' => 'required|array|min:1|max:100',
+            'ids.*' => 'integer|distinct|min:1',
+        ]);
+        $ids = array_values(array_unique(array_map('intval', $data['ids'])));
+
+        return DB::transaction(function () use ($ids): JsonResponse {
+            $characters = $this->query()
+                ->whereIn('characters.id', $ids)
+                ->lockForUpdate()
+                ->get();
+
+            if ($characters->count() !== count($ids)) {
+                return $this->fail('部分角色卡不存在或已删除，请刷新列表后重试', 404);
+            }
+
+            foreach ($characters as $character) {
+                $this->ensureOwner($character);
+            }
+
+            foreach ($characters as $character) {
+                $character->delete();
+                $this->afterWrite('delete', $character);
+            }
+
+            $this->audit('character.batch_delete', 'character', null, [
+                'ids' => $ids,
+                'count' => count($ids),
+                // 审计摘要保留前 20 个名称，避免批量操作把日志体积放大过多
+                'names' => $characters->pluck('name')->take(20)->values()->all(),
+            ]);
+
+            return $this->success([
+                'deleted_ids' => $ids,
+                'deleted_count' => count($ids),
+            ], '已删除 '.count($ids).' 张角色卡');
+        });
     }
 
     public function store(): JsonResponse
