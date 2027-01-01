@@ -73,7 +73,10 @@ class ChatController extends ApiController
             'is_default' => (bool) $preset->is_default,
             'is_public' => (bool) $preset->is_public,
             'api_connection_id' => $preset->api_connection_id,
+            'max_output_tokens' => $this->presetMaxOutputTokens($preset),
         ])->values();
+
+        [$minOutput, $maxOutput, $defaultOutput] = $this->outputTokenLimits();
 
         $books = $this->accessibleWorldBooks()->map(fn (WorldBook $book) => [
             'id' => $book->id,
@@ -100,6 +103,13 @@ class ChatController extends ApiController
             'defaults' => [
                 'model' => $models[0]['value'] ?? null,
                 'temperature' => 0.8,
+                'max_output_tokens' => $defaultOutput,
+            ],
+            'limits' => [
+                'max_output_tokens' => [
+                    'min' => $minOutput,
+                    'max' => $maxOutput,
+                ],
             ],
             'persona' => [
                 'id' => $defaultPersona['id'] ?? null,
@@ -144,6 +154,31 @@ class ChatController extends ApiController
             ->unique()
             ->values()
             ->all();
+    }
+
+    /** @return array{0: int, 1: int, 2: int} [最小值, 最大值, 默认值] */
+    protected function outputTokenLimits(): array
+    {
+        $min = max(1, (int) config('billing.min_output_tokens', 1024));
+        $max = max($min, (int) config('billing.max_output_tokens', 655355));
+        $default = min($max, max($min, (int) config('billing.default_max_output_tokens', 4096)));
+
+        return [$min, $max, $default];
+    }
+
+    protected function maxOutputTokenRules(bool $sometimes = false): string
+    {
+        [$min, $max] = $this->outputTokenLimits();
+
+        return ($sometimes ? 'sometimes|' : '').'nullable|integer|min:'.$min.'|max:'.$max;
+    }
+
+    protected function presetMaxOutputTokens(ModelPreset $preset): ?int
+    {
+        $parameters = is_array($preset->parameters) ? $preset->parameters : [];
+        $value = $parameters['openai_max_tokens'] ?? $parameters['max_tokens'] ?? null;
+
+        return is_numeric($value) && (int) $value > 0 ? (int) $value : null;
     }
 
     protected function accessiblePresets()
@@ -322,6 +357,7 @@ class ChatController extends ApiController
             'world_book_ids.*' => 'integer',
             'context' => 'nullable|array',
             'temperature' => 'nullable|numeric|min:0|max:2',
+            'max_output_tokens' => $this->maxOutputTokenRules(),
             'model' => 'nullable|string|max:128',
             'persona_id' => 'nullable|string|max:64',
         ]);
@@ -338,6 +374,13 @@ class ChatController extends ApiController
         $context = is_array($data['context'] ?? null) ? $data['context'] : [];
         if (array_key_exists('temperature', $data) && $data['temperature'] !== null) {
             $context['temperature'] = (float) $data['temperature'];
+        }
+        if (array_key_exists('max_output_tokens', $data)) {
+            if ($data['max_output_tokens'] === null) {
+                unset($context['max_output_tokens']);
+            } else {
+                $context['max_output_tokens'] = (int) $data['max_output_tokens'];
+            }
         }
         if (! empty($data['model'])) {
             $context['model'] = $data['model'];
@@ -364,7 +407,7 @@ class ChatController extends ApiController
         if (empty($data['title'])) {
             $data['title'] = $character?->name ?: '新对话';
         }
-        unset($data['temperature'], $data['model'], $data['persona_id']);
+        unset($data['temperature'], $data['max_output_tokens'], $data['model'], $data['persona_id']);
 
         $session = ChatSession::create($data);
         $session->load('character');
@@ -393,6 +436,7 @@ class ChatController extends ApiController
             'world_book_ids.*' => 'integer',
             'context' => 'sometimes|nullable|array',
             'temperature' => 'sometimes|nullable|numeric|min:0|max:2',
+            'max_output_tokens' => $this->maxOutputTokenRules(true),
             'model' => 'sometimes|nullable|string|max:128',
             'persona_id' => 'sometimes|nullable|string|max:64',
         ]);
@@ -422,6 +466,13 @@ class ChatController extends ApiController
                 unset($context['temperature']);
             } else {
                 $context['temperature'] = (float) $data['temperature'];
+            }
+        }
+        if (array_key_exists('max_output_tokens', $data)) {
+            if ($data['max_output_tokens'] === null) {
+                unset($context['max_output_tokens']);
+            } else {
+                $context['max_output_tokens'] = (int) $data['max_output_tokens'];
             }
         }
         if (array_key_exists('model', $data)) {
@@ -565,12 +616,27 @@ class ChatController extends ApiController
             $model = $connection->default_model ?: ($allowed[0] ?? 'gpt-4o-mini');
         }
 
+        [$minOutput, $maxOutput, $defaultOutput] = $this->outputTokenLimits();
+        $requestMaxOutput = $data['max_output_tokens'] ?? null;
+        $contextMaxOutput = $context['max_output_tokens'] ?? null;
+        $presetMaxOutput = $parameters['openai_max_tokens'] ?? $parameters['max_tokens'] ?? null;
+        if (is_numeric($requestMaxOutput) && (int) $requestMaxOutput > 0) {
+            $maxOutputTokens = max($minOutput, min($maxOutput, (int) $requestMaxOutput));
+        } elseif (is_numeric($contextMaxOutput) && (int) $contextMaxOutput > 0) {
+            $maxOutputTokens = max($minOutput, min($maxOutput, (int) $contextMaxOutput));
+        } elseif (is_numeric($presetMaxOutput) && (int) $presetMaxOutput > 0) {
+            $maxOutputTokens = min($maxOutput, (int) $presetMaxOutput);
+        } else {
+            $maxOutputTokens = $defaultOutput;
+        }
+
         return [
             'preset' => $preset,
             'parameters' => $parameters,
             'context' => $context,
             'temperature' => $temperature,
             'model' => $model,
+            'max_output_tokens' => $maxOutputTokens,
         ];
     }
 
@@ -590,12 +656,13 @@ class ChatController extends ApiController
                 $payload[$field] = (float) $parameters[$field];
             }
         }
-        $maxLimit = max(1, (int) config('billing.max_output_tokens', 4096));
-        $defaultMax = min($maxLimit, max(1, (int) config('billing.default_max_output_tokens', 4096)));
-        $maxTokens = $parameters['openai_max_tokens'] ?? $parameters['max_tokens'] ?? null;
-        $payload['max_tokens'] = (is_numeric($maxTokens) && (int) $maxTokens > 0)
-            ? min((int) $maxTokens, $maxLimit)
-            : $defaultMax;
+        $maxLimit = max(1, (int) config('billing.max_output_tokens', 655355));
+        $maxTokens = $options['max_output_tokens']
+            ?? ($parameters['openai_max_tokens'] ?? $parameters['max_tokens'] ?? null);
+        if (! is_numeric($maxTokens) || (int) $maxTokens <= 0) {
+            $maxTokens = config('billing.default_max_output_tokens', 4096);
+        }
+        $payload['max_tokens'] = min((int) $maxTokens, $maxLimit);
 
         return $payload;
     }
@@ -626,6 +693,7 @@ class ChatController extends ApiController
             'content' => 'required|string|max:20000',
             'model' => 'nullable|string|max:64',
             'temperature' => 'nullable|numeric|min:0|max:2',
+            'max_output_tokens' => $this->maxOutputTokenRules(),
         ]);
         $this->assertModelAllowed($data['model'] ?? null);
 
@@ -724,6 +792,7 @@ class ChatController extends ApiController
         $data = $request->validate([
             'model' => 'nullable|string|max:64',
             'temperature' => 'nullable|numeric|min:0|max:2',
+            'max_output_tokens' => $this->maxOutputTokenRules(),
         ]);
         $this->assertModelAllowed($data['model'] ?? null);
 

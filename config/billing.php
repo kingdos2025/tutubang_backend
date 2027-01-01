@@ -23,8 +23,9 @@ return [
     // 预授权超时自动释放时间。
     'hold_ttl_minutes' => 10,
 
-    // 对话输出 token 上限（用于把预授权控制在可预测范围）。
-    'max_output_tokens' => 4096,
+    // 对话输出 token 上限（预授权按此上限估算；单次对话可在设置中覆盖，但不会超过此值）。
+    'min_output_tokens' => 1024,
+    'max_output_tokens' => 655355,
     // 推理模型会先消耗思考 token；默认值需给正文留出空间，否则思考阶段就可能耗尽额度导致空回复。
     'default_max_output_tokens' => 4096,
     'translation_max_output_tokens' => 4096,
