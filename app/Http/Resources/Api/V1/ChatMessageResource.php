@@ -24,6 +24,7 @@ class ChatMessageResource extends JsonResource
             'status' => $this->status,
             'error' => $this->error,
             'meta' => $this->meta,
+            'mvu' => is_array($this->meta) && is_array($this->meta['mvu'] ?? null) ? $this->meta['mvu'] : null,
             'creations' => $this->whenLoaded(
                 'creations',
                 fn () => MessageCreationResource::collection($this->creations)->resolve($request),

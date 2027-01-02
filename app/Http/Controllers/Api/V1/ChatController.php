@@ -18,6 +18,7 @@ use App\Models\WorldBook;
 use App\Services\PersonaService;
 use App\Services\BillingService;
 use App\Services\ChatModelCallLogger;
+use App\Services\MvuService;
 use App\Services\PromptAssemblyService;
 use App\Services\TaskProgressService;
 use Illuminate\Http\JsonResponse;
@@ -524,8 +525,18 @@ class ChatController extends ApiController
             $query->where('id', '<', request()->integer('before_id'));
         }
         $messages = $query->limit($limit)->get()->reverse()->values();
+        $decorated = app(MvuService::class)->decorateMessages($session, $messages);
+        $payload = ChatMessageResource::collection($messages)->resolve(request());
+        foreach ($payload as &$item) {
+            $id = (int) ($item['id'] ?? 0);
+            if (isset($decorated[$id])) {
+                $item['content'] = $decorated[$id]['body'];
+                $item['mvu'] = $decorated[$id]['mvu'];
+            }
+        }
+        unset($item);
 
-        return $this->success(ChatMessageResource::collection($messages));
+        return $this->success($payload);
     }
 
     /** 新会话首条消息：角色开场白（first_mes）落库并做基础变量替换 */
@@ -545,13 +556,19 @@ class ChatController extends ApiController
             [$character->name, $character->name, $character->name, $personaName, $personaName, $personaName],
             $greeting,
         );
+        $mvuService = app(MvuService::class);
+        $prepared = $mvuService->prepareAssistantReply($session, $greeting);
+        $meta = ['greeting' => true];
+        if (is_array($prepared['meta'])) {
+            $meta['mvu'] = $prepared['meta'];
+        }
         $message = ChatMessage::create([
             'session_id' => $session->id,
             'user_id' => $user->id,
             'role' => 'assistant',
-            'content' => $greeting,
+            'content' => $prepared['body'],
             'status' => 'completed',
-            'meta' => ['greeting' => true],
+            'meta' => $meta,
         ]);
         $session->forceFill([
             'message_count' => 1,
@@ -872,7 +889,6 @@ class ChatController extends ApiController
 
             return $count;
         });
-
         return $this->success([
             'user_content' => $lastUser->content,
             'deleted' => $deleted,
@@ -1144,18 +1160,20 @@ class ChatController extends ApiController
             return;
         }
 
+        $mvuService = app(MvuService::class);
+        $prepared = $mvuService->prepareAssistantReply($session, $content);
         $assistant = ChatMessage::create([
             'session_id' => $session->id,
             'role' => 'assistant',
-            'content' => $content,
+            'content' => $prepared['body'],
             'reasoning_content' => $reasoning !== '' ? $reasoning : null,
             'status' => ($error === null && ! $cancelled) ? 'completed' : 'stopped',
             'error' => $error,
             'model' => $payload['model'],
             'provider' => $connection->provider,
             'latency_ms' => $latency,
+            'meta' => is_array($prepared['meta']) ? ['mvu' => $prepared['meta']] : null,
         ]);
-
         $billedRecord = null;
         if ($billing) {
             try {

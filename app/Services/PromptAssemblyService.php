@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\ChatSession;
 use App\Models\ModelPreset;
 use App\Models\WorldBookEntry;
+use App\Services\MvuService;
 
 /**
  * 按 SillyTavern 的 prompt_order 模型组装 Chat Completion messages。
@@ -65,6 +66,10 @@ class PromptAssemblyService
             is_array($session->context) ? $session->context : [],
         );
         $variables = $this->variables($character, $user, $persona);
+        $mvu = app(MvuService::class);
+        $mvuSnapshot = $mvu->stateAndDisplayForSession($session);
+        $variables['__mvu_state'] = $mvuSnapshot['state'];
+        $variables['__mvu_display'] = $mvuSnapshot['display'];
         $world = $this->worldInfo($session, $character, $this->scanText($history), $variables);
 
         $messages = [];
@@ -81,7 +86,7 @@ class PromptAssemblyService
             }
         }
 
-        return $messages;
+        return $this->injectMvuState($messages, $variables['__mvu_state']);
     }
 
     /** 会话指定 > 角色卡默认预设 > 全局默认预设 > 内置 ST 默认顺序 */
@@ -177,15 +182,21 @@ class PromptAssemblyService
     /** 当前用户消息已在 send() 里落库，这里直接取历史，避免再把同一条消息拼一遍 */
     private function history(ChatSession $session): array
     {
-        return $session->messages()
+        $messages = $session->messages()
             ->whereIn('role', ['user', 'assistant'])
             ->where('status', 'completed')
             ->orderByDesc('id')
             ->limit(20)
             ->get()
-            ->reverse()
-            ->map(fn ($message) => ['role' => $message->role, 'content' => (string) $message->content])
-            ->all();
+            ->reverse();
+
+        $mvu = app(MvuService::class);
+
+        return $messages->map(fn ($message) => [
+            'role' => $message->role,
+            // 旧消息可能仍把 <UpdateVariable> 存在 content 中；回放给模型前必须清理。
+            'content' => $message->role === 'assistant' ? $mvu->messageBody($message) : (string) $message->content,
+        ])->all();
     }
 
     /** 世界书关键词扫描范围：默认只看最近 2 条，与 ST 的 scan_depth 默认值一致 */
@@ -219,7 +230,7 @@ class PromptAssemblyService
             return '';
         }
 
-        return strtr($text, [
+        $result = strtr($text, [
             '{{char}}' => $variables['char'],
             '{{charIfNotGroup}}' => $variables['charIfNotGroup'],
             '{{user}}' => $variables['user'],
@@ -230,6 +241,64 @@ class PromptAssemblyService
             '{{time}}' => $variables['time'],
             '{{datetime}}' => $variables['datetime'],
         ]);
+
+        return app(MvuService::class)->renderPromptMacros(
+            $result,
+            is_array($variables['__mvu_state'] ?? null) ? $variables['__mvu_state'] : [],
+            is_array($variables['__mvu_display'] ?? null) ? $variables['__mvu_display'] : [],
+        );
+    }
+
+    /**
+     * 把当前 MVU 状态作为独立 system 区块注入到最近一条用户消息之前。
+     * 卡片世界书若已经通过变量宏渲染了状态，则不重复注入。
+     */
+    private function injectMvuState(array $messages, array $state): array
+    {
+        $mvu = app(MvuService::class);
+        if ($mvu->promptState($state) === []) {
+            return $messages;
+        }
+
+        $stateJson = $mvu->formatPromptState($state);
+        $hasStateBlock = false;
+        $hasUpdateInstruction = false;
+        foreach ($messages as $message) {
+            $content = (string) ($message['content'] ?? '');
+            if (str_contains($content, '<status_current_variable>') || str_contains($content, $stateJson)) {
+                $hasStateBlock = true;
+            }
+            if (stripos($content, 'UpdateVariable') !== false || str_contains($content, 'mvu_update_reminder')) {
+                $hasUpdateInstruction = true;
+            }
+        }
+        if ($hasStateBlock && $hasUpdateInstruction) {
+            return $messages;
+        }
+
+        $position = count($messages);
+        for ($index = count($messages) - 1; $index >= 0; $index--) {
+            if (($messages[$index]['role'] ?? '') === 'user') {
+                $position = $index;
+                break;
+            }
+        }
+        $reminder = '<mvu_update_reminder>本轮正文结束后，仍须按角色卡的变量规则输出 '
+            .'<UpdateVariable><Analysis>…</Analysis><JSONPatch>…</JSONPatch></UpdateVariable>；'
+            .'没有字段变化时 JSONPatch 输出空数组。变量块不要混入故事正文。</mvu_update_reminder>';
+        $content = '';
+        if (! $hasStateBlock) {
+            $content .= $mvu->promptStateBlock($state)."\n";
+        }
+        if (! $hasUpdateInstruction) {
+            $content .= $reminder;
+        }
+        array_splice($messages, $position, 0, [[
+            'role' => 'system',
+            'content' => trim($content),
+        ]]);
+
+        return $messages;
     }
 
     /** 常量条目常驻；selective 条目按 keys/keysecondary 命中最近对话；position 0 → 角色卡前，其它 → 角色卡后 */

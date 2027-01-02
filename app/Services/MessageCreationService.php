@@ -132,7 +132,7 @@ class MessageCreationService
         bool $refresh,
         ?int $tenantId,
     ): MessageCreation {
-        $source = trim((string) $message->content);
+        $source = trim(app(MvuService::class)->messageBody($message));
         if ($source === '') {
             throw ValidationException::withMessages(['message' => ['这条回复没有可翻译的内容']]);
         }
@@ -681,7 +681,7 @@ PROMPT;
         array $data,
         ?int $tenantId,
     ): MessageCreation {
-        $source = (string) $message->content;
+        $source = app(MvuService::class)->messageBody($message);
         $hash = hash('sha256', $source);
         $tenant = $this->tenantFor($session, $tenantId);
         [$connection, $model] = $this->resolveMediaTarget(
@@ -852,7 +852,7 @@ PROMPT;
         array $data,
         ?int $tenantId,
     ): MessageCreation {
-        $source = (string) $message->content;
+        $source = app(MvuService::class)->messageBody($message);
         $hash = hash('sha256', $source);
         $tenant = $this->tenantFor($session, $tenantId);
         [$connection, $model] = $this->resolveMediaTarget(

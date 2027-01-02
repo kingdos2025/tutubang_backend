@@ -103,3 +103,12 @@ Hostinger 托管站点自动同步仓库。
 - 邮件同步发送，不依赖队列 worker：`App\Services\RegistrationVerificationService`、`App\Mail\RegistrationVerificationCode`、`resources/views/emails/registration-verification-code*.blade.php`。
 - **生产必须配置真实 SMTP**：当前线上 `.env` 仍为 `MAIL_MAILER=log`，发送接口会明确返回 503「邮件服务尚未配置」，不会假成功。配置 `MAIL_MAILER`、`MAIL_SCHEME`、`MAIL_HOST`、`MAIL_PORT`、`MAIL_USERNAME`、`MAIL_PASSWORD`、`MAIL_FROM_ADDRESS`、`MAIL_FROM_NAME` 后即可发信（示例见 `.env.example`）。
 - 本地联调可在 `.env` 设置 `REGISTRATION_ALLOW_LOG_MAILER=true`，让验证码写入 `storage/logs/laravel.log`（生产保持 `false`）。
+
+## MVU 正文与角色状态分离（2027-01-01）
+
+- 不新增状态表、不需要数据库迁移：每轮补丁保存在助手消息 `meta.mvu`，`MvuService` 按顺序回放消息（加上角色卡 `[initvar]` 初值）得到当前状态，因此重新生成 / 撤回天然回滚，也不会把完整变量树下发给会话列表。
+- `App\Services\MvuService` 解析 AI 回复中的 `<UpdateVariable><Analysis>…</Analysis><JSONPatch>…</JSONPatch></UpdateVariable>`，支持 `replace` / `delta` / `insert` / `add` / `remove` / `move` / `copy` / `test`，兼容无前导 `/` 的路径、`~0/~1` 转义、`move.to` 目标别名与代码块包裹的 JSON。`MvuService` 在写库前把正文与变量块拆开，正文存入 `chat_messages.content`，分析、补丁、警告和应用数量存入 `meta.mvu`。
+- `ChatController::send()`、`regenerate()`、`withdrawLast()`、`seedGreeting()` 已接入：回复落库时清理正文并把补丁写入 `meta.mvu`；后续状态从剩余消息重放得出。`MessageCreationService` 的翻译 / 生图 / 语音也会自动忽略旧消息里的变量块。
+- `PromptAssemblyService` 会清理历史助手消息中的变量块，渲染 `{{format_message_variable::stat_data…}}` / `{{get_message_variable::…}}` / `{{stat_data}}` 等常见 MVU 变量宏，并把当前状态作为 `<status_current_variable>` 独立 system 区块注入最近一条用户消息之前；同时附带 `<mvu_update_reminder>`，要求每轮正文后继续输出 `<UpdateVariable>`，没有变化时输出空 `JSONPatch` 数组。`$` 隐藏变量不会下发给模型或前端。
+- `GET /api/v1/chats/{id}/messages` 对旧消息按顺序回放并返回清理后的 `content` 与每条助手消息的 `mvu`（含 `state_after` 快照、本轮 `display`、分析、补丁、警告）。模型某一轮漏输出变量块时，后端与前端都会沿用上一轮状态显示角色档案（`has_update=false`、`carried_forward=true`），状态栏不会从第二轮开始消失。
+- 解析 / 补丁单元测试：`tests/Unit/MvuUpdateVariableTest.php`；接口、提示词、回滚与 SSE 落库集成测试：`tests/Feature/ChatMvuIntegrationTest.php`。
