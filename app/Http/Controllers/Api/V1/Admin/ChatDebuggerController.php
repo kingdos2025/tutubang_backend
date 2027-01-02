@@ -23,7 +23,7 @@ class ChatDebuggerController extends ApiController
         $request->validate([
             'session_id' => 'nullable|integer|min:1',
             'status' => 'nullable|in:pending,completed,failed,stopped',
-            'call_type' => 'nullable|in:send,regenerate',
+            'call_type' => 'nullable|in:send,regenerate,image_prompt',
             'model' => 'nullable|string|max:128',
             'search' => 'nullable|string|max:100',
             'page' => 'nullable|integer|min:1',

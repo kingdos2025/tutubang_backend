@@ -31,6 +31,8 @@ return [
     'translation_max_output_tokens' => 4096,
     // 提示词编译同样可能由思考模型执行：max_tokens 同时约束思考 + JSON 输出，预留 4096 防止空内容。
     'image_prompt_max_tokens' => 4096,
+    // 后台「生图提示词设置」关闭「跟随当前模型」时的默认自定义模型名；实际连接和模型以设置表为准。
+    'image_prompt_model' => env('BILLING_IMAGE_PROMPT_MODEL', 'deepseek-v4.1-flash'),
 
     // 对话模型请求总时限（秒）；超时中断按输入 token + 500 积分计费。
     'chat_timeout_seconds' => 180,

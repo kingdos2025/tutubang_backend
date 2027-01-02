@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\Admin\BillingRecordController as AdminBillingRec
 use App\Http\Controllers\Api\V1\AchievementController;
 use App\Http\Controllers\Api\V1\Admin\ChatController as AdminChatController;
 use App\Http\Controllers\Api\V1\Admin\ChatDebuggerController;
+use App\Http\Controllers\Api\V1\Admin\ImagePromptSettingController;
 use App\Http\Controllers\Api\V1\Admin\CharacterTaxonomyController as AdminCharacterTaxonomyController;
 use App\Http\Controllers\Api\V1\Admin\CharacterPlayGuideController as AdminCharacterPlayGuideController;
 use App\Http\Controllers\Api\V1\AdminAuditLogController;
@@ -225,6 +226,8 @@ Route::prefix('v1')->group(function () use ($deployKeyValid): void {
             // 已添加到平台的模型条目（仅保存类型、上游模型 ID、售价与启停）。
             Route::apiResource('api-connections', ApiConnectionController::class);
             Route::post('api-connections/{api_connection}/test', [ApiConnectionController::class, 'test']);
+            Route::get('image-prompt-setting', [ImagePromptSettingController::class, 'show']);
+            Route::put('image-prompt-setting', [ImagePromptSettingController::class, 'update']);
             Route::get('billing-records', [AdminBillingRecordController::class, 'index']);
             Route::apiResource('presets', ModelPresetController::class);
             Route::apiResource('prompts', PromptTemplateController::class);

@@ -6,7 +6,9 @@ use App\Models\AiBillingRecord;
 use App\Models\ApiConnection;
 use App\Models\ApiProvider;
 use App\Models\ChatMessage;
+use App\Models\ChatModelCallLog;
 use App\Models\ChatSession;
+use App\Models\ImagePromptSetting;
 use App\Models\User;
 use App\Models\WalletAccount;
 use App\Services\MessageCreationService;
@@ -264,6 +266,141 @@ class ImagePromptCompileTest extends TestCase
         $this->assertSame(100000, (int) $wallet->diamonds);
     }
 
+    public function test_compile_follows_current_chat_model_by_default(): void
+    {
+        [$user, $session, $message] = $this->makeCompileFixture();
+        $provider = ApiProvider::create([
+            'name' => 'RBQ 当前模型测试',
+            'driver' => 'rbq',
+            'base_url' => 'https://gnai.rbq.my',
+            'api_key_encrypted' => 'rbq-key',
+            'status' => 'active',
+        ]);
+        ApiConnection::create([
+            'name' => 'RBQ Chat - deepseek-v4.1-flash',
+            'api_provider_id' => $provider->id,
+            'model_type' => 'chat',
+            'default_model' => 'deepseek-v4.1-flash',
+            'input_price' => 1,
+            'output_price' => 2,
+            'billing_enabled' => true,
+            'status' => 'active',
+            'priority' => 10,
+        ]);
+        $session->update(['context' => ['model' => 'deepseek-v4.1-flash']]);
+
+        Http::fake([
+            'https://gnai.rbq.my/chat/completions' => Http::response($this->compileResponse(
+                '{"prompt":"anime girl, silver hair","negative":"text","summary":"窗边"}'
+            )),
+        ]);
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/v1/chats/{$session->id}/messages/{$message->id}/image/prompt", [
+            'style' => 'anime',
+        ])->assertOk()->assertJsonPath('data.compiler_model', 'deepseek-v4.1-flash');
+
+        $sent = Http::recorded();
+        $this->assertSame('deepseek-v4.1-flash', $sent[0][0]->data()['model'] ?? null);
+    }
+
+    public function test_compile_uses_custom_connection_and_model_when_follow_is_disabled(): void
+    {
+        [$user, $session, $message] = $this->makeCompileFixture();
+        $provider = ApiProvider::create([
+            'name' => '自定义编译服务商',
+            'driver' => 'custom',
+            'base_url' => 'https://custom-compile.test/v1',
+            'api_key_encrypted' => 'custom-key',
+            'status' => 'active',
+        ]);
+        $customConnection = ApiConnection::create([
+            'name' => '自定义编译连接',
+            'api_provider_id' => $provider->id,
+            'model_type' => 'chat',
+            'default_model' => 'deepseek-v4.1-flash',
+            'input_price' => 1,
+            'output_price' => 2,
+            'billing_enabled' => true,
+            'status' => 'active',
+            'priority' => 5,
+        ]);
+        ImagePromptSetting::create([
+            'tenant_id' => null,
+            'follow_chat_model' => false,
+            'api_connection_id' => $customConnection->id,
+            'model' => 'deepseek-v4.1-flash',
+        ]);
+
+        Http::fake([
+            'https://custom-compile.test/v1/chat/completions' => Http::response($this->compileResponse(
+                '{"prompt":"anime girl, silver hair","negative":"text","summary":"窗边"}'
+            )),
+        ]);
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/v1/chats/{$session->id}/messages/{$message->id}/image/prompt", [
+            'style' => 'anime',
+        ])->assertOk()->assertJsonPath('data.compiler_model', 'deepseek-v4.1-flash');
+
+        Http::assertSent(fn ($request) => $request->url() === 'https://custom-compile.test/v1/chat/completions'
+            && ($request->data()['model'] ?? null) === 'deepseek-v4.1-flash');
+    }
+
+    public function test_compile_calls_are_recorded_for_the_debugger(): void
+    {
+        [$user, $session, $message] = $this->makeCompileFixture();
+        Http::fake([
+            'https://gnai.rbq.my/chat/completions' => Http::response($this->compileResponse(
+                '{"prompt":"anime girl, silver hair, rainy window","negative":"text","summary":"雨夜窗边"}'
+            )),
+        ]);
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/v1/chats/{$session->id}/messages/{$message->id}/image/prompt", [
+            'style' => 'anime',
+        ])->assertOk();
+
+        $log = ChatModelCallLog::query()->firstOrFail();
+        $this->assertSame('image_prompt', $log->call_type);
+        $this->assertSame('completed', $log->status);
+        $this->assertSame($session->id, (int) $log->chat_session_id);
+        $this->assertSame($message->id, (int) $log->chat_message_id);
+        $this->assertNull($log->preset_id);
+        $this->assertSame('gemini-4-hydrogen', $log->model);
+        $this->assertStringContainsString('智能自由视角', (string) ($log->request_payload['messages'][0]['content'] ?? ''));
+        $this->assertStringContainsString('雨点落在窗沿', (string) ($log->request_payload['messages'][1]['content'] ?? ''));
+        $this->assertStringContainsString('rainy window', (string) $log->response_content);
+        $this->assertNotNull($log->finished_at);
+    }
+
+    public function test_reasoning_only_empty_content_is_retried_and_reported_with_reasoning_debug_info(): void
+    {
+        [$user, $session, $message] = $this->makeCompileFixture();
+        $response = $this->compileResponse('', 'length', '模型在思考阶段耗尽输出额度');
+        Http::fake([
+            'https://gnai.rbq.my/chat/completions' => Http::sequence()->push($response)->push($response),
+        ]);
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/v1/chats/{$session->id}/messages/{$message->id}/image/prompt", [
+            'style' => 'anime',
+        ])
+            ->assertStatus(502)
+            ->assertJsonPath('message', '生图提示词编译失败：提示词编译模型在思考阶段用完了输出额度（当前上限 4096 tokens），没有生成正文；请重试、更换模型，或联系管理员调高生图提示词编译的输出上限');
+
+        Http::assertSentCount(2);
+        $logs = ChatModelCallLog::query()->where('call_type', 'image_prompt')->orderBy('id')->get();
+        $this->assertCount(2, $logs);
+        foreach ($logs as $log) {
+            $this->assertSame('failed', $log->status);
+            $this->assertNull($log->response_content);
+            $this->assertSame('模型在思考阶段耗尽输出额度', $log->response_reasoning);
+            $this->assertStringContainsString('思考阶段用完了输出额度', (string) $log->error_message);
+        }
+        $this->assertSame('failed', AiBillingRecord::query()->firstOrFail()->status);
+    }
+
     /** @return array{0: User, 1: ChatSession, 2: ChatMessage} */
     protected function makeCompileFixture(): array
     {
@@ -311,11 +448,18 @@ class ImagePromptCompileTest extends TestCase
         return [$user, $session, $message];
     }
 
-    protected function compileResponse(string $content): array
+    protected function compileResponse(string $content, string $finishReason = 'stop', string $reasoning = ''): array
     {
         return [
             'choices' => [
-                ['message' => ['role' => 'assistant', 'content' => $content], 'finish_reason' => 'stop'],
+                [
+                    'message' => array_filter([
+                        'role' => 'assistant',
+                        'content' => $content,
+                        'reasoning_content' => $reasoning,
+                    ], static fn ($value) => $value !== ''),
+                    'finish_reason' => $finishReason,
+                ],
             ],
             'usage' => ['prompt_tokens' => 100, 'completion_tokens' => 50, 'total_tokens' => 150],
         ];

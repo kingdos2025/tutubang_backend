@@ -11,9 +11,9 @@ use Illuminate\Support\Facades\Log;
 /**
  * 对话调试器旁路记录器。
  *
- * 记录真正发往上游的 payload（PromptAssemblyService 组装后的 messages）、
- * 本次调用实际返回的完整正文 / 思考内容，以及结果摘要；
- * 不记录 API Key、请求头或上游地址。记录失败绝不能影响正常对话。
+ * 记录真正发往上游的 payload（对话为 PromptAssemblyService 组装后的 messages，
+ * 生图提示词编译为 system + user 编译消息）、本次调用实际返回的完整正文 / 思考内容，
+ * 以及结果摘要；不记录 API Key、请求头或上游地址。记录失败绝不能影响正常调用。
  */
 class ChatModelCallLogger
 {
@@ -51,19 +51,22 @@ class ChatModelCallLogger
             $user = $session->user;
             $character = $session->character;
 
+            // 生图提示词编译使用服务端固定的导演提示词，不使用会话绑定的角色扮演预设。
+            $usesConversationPreset = in_array($callType, ['send', 'regenerate'], true);
+
             return ChatModelCallLog::create([
                 'chat_session_id' => $session->id,
                 'chat_message_id' => $triggerMessageId,
                 'user_id' => $session->user_id,
                 'tenant_id' => $session->tenant_id,
                 'character_id' => $session->character_id,
-                'preset_id' => $preset?->id ?? $session->preset_id,
+                'preset_id' => $usesConversationPreset ? ($preset?->id ?? $session->preset_id) : null,
                 'api_connection_id' => $connection->id,
                 'session_title' => $session->title,
                 'user_name' => $user?->name,
                 'user_email' => $user?->email,
                 'character_name' => $character?->name,
-                'preset_name' => $preset?->name ?? $session->preset?->name,
+                'preset_name' => $usesConversationPreset ? ($preset?->name ?? $session->preset?->name) : null,
                 'provider' => $connection->provider,
                 'model' => (string) ($payload['model'] ?? $connection->default_model ?? ''),
                 'call_type' => $callType,

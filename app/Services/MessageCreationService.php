@@ -6,7 +6,9 @@ use App\Exceptions\CreationException;
 use App\Exceptions\BillingException;
 use App\Models\ApiConnection;
 use App\Models\ChatMessage;
+use App\Models\ChatModelCallLog;
 use App\Models\ChatSession;
+use App\Models\ImagePromptSetting;
 use App\Models\MessageCreation;
 use App\Models\User;
 use Illuminate\Support\Facades\File;
@@ -84,7 +86,11 @@ class MessageCreationService
      */
     public const IMAGE_PROMPT_RULE = 'auto';
 
-    public function __construct(protected MiniMaxMediaService $media, protected BillingService $billing) {}
+    public function __construct(
+        protected MiniMaxMediaService $media,
+        protected BillingService $billing,
+        protected ChatModelCallLogger $callLogger,
+    ) {}
 
     /** @return \Illuminate\Support\Collection<int, ApiConnection> */
     public function activeConnections(string $type, ?int $tenantId)
@@ -350,11 +356,10 @@ class MessageCreationService
         }
         $rating = $this->normalizeImagePromptRating((string) ($data['rating'] ?? self::IMAGE_PROMPT_RATING));
 
-        $connection = $this->chatConnectionFor($session, $this->tenantFor($session, $tenantId));
-        if (! $connection || blank($connection->base_url)) {
-            throw new CreationException('未配置可用的对话模型连接，无法编译生图提示词', 503);
-        }
-        $model = $connection->default_model ?: 'gpt-4o-mini';
+        $tenant = $this->tenantFor($session, $tenantId);
+        $target = $this->resolveImagePromptTarget($session, $tenant);
+        $connection = $target['connection'];
+        $model = $target['model'];
 
         $character = $session->character;
         $appearance = trim((string) ($character?->image_appearance ?? ''));
@@ -412,6 +417,11 @@ class MessageCreationService
         $timeoutSeconds = max(1, (int) config('billing.chat_timeout_seconds', 180));
         $httpStartedAt = null;
         $billingRecord = null;
+        $callLog = null;
+        $callLogStartedAt = null;
+        $callLogJson = null;
+        $callLogContent = '';
+        $callLogReasoning = '';
 
         try {
             $billingRecord = $this->billing->holdTokenUsage(
@@ -442,6 +452,7 @@ class MessageCreationService
             $compiledText = '';
             $decoded = null;
             $parsed = null;
+            $lastCompileFailure = '';
             $compileAttempts = 2;
             for ($compileAttempt = 1; $compileAttempt <= $compileAttempts; $compileAttempt++) {
                 $requestMessages = $messages;
@@ -450,18 +461,29 @@ class MessageCreationService
                     // 第一次失败时用一句纠正提示重试一次；同一笔计费在解析成功后才结算。
                     $requestMessages[] = [
                         'role' => 'user',
-                        'content' => '上一次回复无法解析为合法 JSON。请重新只输出一个 JSON 对象：以 { 开头、以 } 结尾；不要 Markdown 代码块或解释；字符串内不要使用字面换行或尾逗号；必须包含 shouldDraw、reason、segments、end_state；segments 只保留 1 段，且该段必须包含 label、anchor、rating、scene、negative、characters。',
+                        'content' => $lastCompileFailure === 'empty'
+                            ? '上一次回复没有返回任何正文。请直接输出完整 JSON 对象：以 { 开头、以 } 结尾；不要 Markdown 代码块或解释；必须包含 shouldDraw、reason、segments、end_state；segments 只保留 1 段，且该段必须包含 label、anchor、rating、scene、negative、characters。'
+                            : '上一次回复无法解析为合法 JSON。请重新只输出一个 JSON 对象：以 { 开头、以 } 结尾；不要 Markdown 代码块或解释；字符串内不要使用字面换行或尾逗号；必须包含 shouldDraw、reason、segments、end_state；segments 只保留 1 段，且该段必须包含 label、anchor、rating、scene、negative、characters。',
                     ];
                 }
-                $response = $request->post(rtrim((string) $connection->base_url, '/').'/chat/completions', [
+                $payload = [
                     'model' => $model,
                     'messages' => $requestMessages,
                     'temperature' => $compileAttempt > 1 ? 0.15 : 0.35,
                     'max_tokens' => $maxTokens,
                     'stream' => false,
-                ]);
+                ];
+                // 对话调试器：记录生图提示词编译真正发给上游的最终提示词与完整输出。
+                $callLog = $this->callLogger->start($session, $connection, $payload, 'image_prompt', $message->id);
+                $callLogStartedAt = microtime(true);
+                $httpStartedAt = $callLogStartedAt;
+                $callLogJson = null;
+                $callLogContent = '';
+                $callLogReasoning = '';
+                $response = $request->post(rtrim((string) $connection->base_url, '/').'/chat/completions', $payload);
 
                 $json = $response->json();
+                $callLogJson = is_array($json) ? $json : null;
                 if (! $response->successful()) {
                     throw new \RuntimeException($this->upstreamError(is_array($json) ? $json : [], $response->status()));
                 }
@@ -478,36 +500,62 @@ class MessageCreationService
                         : (string) $err);
                 }
 
-                $compiledText = $json['choices'][0]['message']['content'] ?? null;
-                if (is_array($compiledText)) {
-                    $compiledText = collect($compiledText)->map(fn ($part): string => is_array($part) ? (string) ($part['text'] ?? '') : (string) $part)->implode('');
-                }
-                if (! is_string($compiledText) || trim($compiledText) === '') {
-                    throw new \RuntimeException('提示词编译模型没有返回内容');
-                }
-                $decoded = $this->decodeImagePromptJson($compiledText);
-                $parsed = is_array($decoded)
-                    ? $this->normalizeCompiledImagePrompt($decoded, $storyBody)
-                    : null;
-                if (is_array($parsed) && trim((string) ($parsed['prompt'] ?? '')) !== '') {
-                    $modelMessages = $requestMessages;
-                    break;
-                }
-                Log::warning('image_prompt.invalid_json', [
-                    'attempt' => $compileAttempt,
-                    'provider' => $connection->provider,
-                    'model' => $model,
-                    'finish_reason' => $json['choices'][0]['finish_reason'] ?? null,
-                    'length' => strlen($compiledText),
-                    'preview' => mb_substr($compiledText, 0, 600),
-                    'tail' => mb_substr($compiledText, -200),
-                ]);
-                if ($compileAttempt >= $compileAttempts) {
-                    if (! is_array($decoded)) {
-                        throw new \RuntimeException('提示词编译结果不是有效 JSON，请重试');
+                $messageData = is_array($json['choices'][0]['message'] ?? null) ? $json['choices'][0]['message'] : [];
+                $compiledText = $this->extractImagePromptMessageText($messageData['content'] ?? null);
+                $callLogContent = $compiledText;
+                $callLogReasoning = $this->extractImagePromptMessageText(
+                    $messageData['reasoning_content'] ?? ($messageData['reasoning'] ?? null),
+                );
+                $finishReason = is_scalar($json['choices'][0]['finish_reason'] ?? null)
+                    ? (string) $json['choices'][0]['finish_reason']
+                    : '';
+                $failure = null;
+                if (trim($compiledText) === '') {
+                    $failure = $this->emptyImagePromptContentMessage($finishReason, $callLogReasoning, $maxTokens);
+                    Log::warning('image_prompt.empty_content', [
+                        'attempt' => $compileAttempt,
+                        'provider' => $connection->provider,
+                        'model' => $model,
+                        'finish_reason' => $finishReason,
+                        'reasoning_length' => mb_strlen($callLogReasoning),
+                        'reasoning_preview' => mb_substr($callLogReasoning, 0, 400),
+                    ]);
+                } else {
+                    $decoded = $this->decodeImagePromptJson($compiledText);
+                    $parsed = is_array($decoded)
+                        ? $this->normalizeCompiledImagePrompt($decoded, $storyBody)
+                        : null;
+                    if (is_array($parsed) && trim((string) ($parsed['prompt'] ?? '')) !== '') {
+                        $modelMessages = $requestMessages;
+                        break;
                     }
-                    throw new \RuntimeException('提示词编译结果缺少可用画面字段，请重试');
+                    Log::warning('image_prompt.invalid_json', [
+                        'attempt' => $compileAttempt,
+                        'provider' => $connection->provider,
+                        'model' => $model,
+                        'finish_reason' => $finishReason,
+                        'length' => strlen($compiledText),
+                        'preview' => mb_substr($compiledText, 0, 600),
+                        'tail' => mb_substr($compiledText, -200),
+                    ]);
+                    $failure = ! is_array($decoded)
+                        ? '提示词编译结果不是有效 JSON，请重试'
+                        : '提示词编译结果缺少可用画面字段，请重试';
                 }
+                if ($compileAttempt >= $compileAttempts) {
+                    throw new \RuntimeException($failure ?? '提示词编译结果缺少可用画面字段，请重试');
+                }
+                $lastCompileFailure = trim($compiledText) === '' ? 'empty' : 'invalid';
+                $this->finishImagePromptCallLog(
+                    $callLog,
+                    'failed',
+                    (float) $callLogStartedAt,
+                    $callLogJson,
+                    $callLogContent,
+                    $callLogReasoning,
+                    $failure ?? '提示词编译失败，正在重试',
+                );
+                $callLog = null;
             }
 
             $prompt = trim((string) ($parsed['prompt'] ?? ''));
@@ -540,6 +588,17 @@ class MessageCreationService
                 $usage['usage_source'] = 'upstream';
             }
             $billed = $this->billing->settleToken($billingRecord->id, $usage);
+            $this->finishImagePromptCallLog(
+                $callLog,
+                'completed',
+                (float) $callLogStartedAt,
+                $callLogJson,
+                $callLogContent,
+                $callLogReasoning,
+                null,
+                $billed,
+            );
+            $callLog = null;
 
             return [
                 'prompt' => $prompt,
@@ -560,6 +619,18 @@ class MessageCreationService
                 ],
             ];
         } catch (Throwable $e) {
+            if ($callLog) {
+                $this->finishImagePromptCallLog(
+                    $callLog,
+                    'failed',
+                    (float) ($callLogStartedAt ?? microtime(true)),
+                    $callLogJson,
+                    $callLogContent,
+                    $callLogReasoning,
+                    $e->getMessage(),
+                );
+                $callLog = null;
+            }
             if ($e instanceof BillingException) {
                 throw $e;
             }
@@ -591,6 +662,160 @@ class MessageCreationService
                 throw new CreationException($timeoutMessage, 504);
             }
             throw new CreationException('生图提示词编译失败：'.mb_substr($e->getMessage(), 0, 500), 502);
+        }
+    }
+
+    /**
+     * 生图提示词编译的模型来源：
+     * - 生图提示词设置开启“跟随当前模型”（默认）时，使用会话当前选择的对话连接与模型；
+     * - 关闭时，固定使用后台配置的自定义对话连接与模型。
+     *
+     * @return array{connection: ApiConnection, model: string}
+     */
+    protected function resolveImagePromptTarget(ChatSession $session, ?int $tenantId): array
+    {
+        $setting = ImagePromptSetting::effectiveFor($tenantId);
+
+        if ($setting->follow_chat_model) {
+            $connection = $this->chatConnectionFor($session, $tenantId);
+            if (! $connection || blank($connection->base_url)) {
+                throw new CreationException('未配置可用的对话模型连接，无法编译生图提示词', 503);
+            }
+
+            $allowed = $this->activeConnections(ApiConnection::TYPE_CHAT, $tenantId)
+                ->map(fn (ApiConnection $item): string => (string) ($item->default_model ?: 'gpt-4o-mini'))
+                ->unique()
+                ->values()
+                ->all();
+            $context = is_array($session->context) ? $session->context : [];
+            $selected = trim((string) ($context['model'] ?? ''));
+            if ($selected !== '' && in_array($selected, $allowed, true)) {
+                return ['connection' => $connection, 'model' => $selected];
+            }
+
+            $fallback = trim((string) ($connection->default_model ?: 'gpt-4o-mini'));
+            if ($allowed !== [] && ! in_array($fallback, $allowed, true)) {
+                $fallback = (string) $allowed[0];
+            }
+
+            return ['connection' => $connection, 'model' => $fallback !== '' ? $fallback : 'gpt-4o-mini'];
+        }
+
+        $connection = $setting->api_connection_id
+            ? ApiConnection::query()->with('apiProvider')->find($setting->api_connection_id)
+            : null;
+        if (! $connection
+            || blank($connection->base_url)
+            || $connection->model_type !== ApiConnection::TYPE_CHAT
+            || $connection->status !== 'active'
+            || $connection->apiProvider?->status !== 'active') {
+            throw new CreationException('生图提示词编译的自定义对话模型连接不可用，请在后台「生图提示词设置」中重新选择服务商连接', 503);
+        }
+
+        $model = trim((string) ($setting->model ?: config('billing.image_prompt_model', 'deepseek-v4.1-flash')));
+        if ($model === '') {
+            throw new CreationException('生图提示词编译的自定义模型未配置，请在后台「生图提示词设置」中填写模型名称', 503);
+        }
+
+        return ['connection' => $connection, 'model' => $model];
+    }
+
+    /**
+     * 兼容字符串、数组 content（[{"type":"text","text":"..."}]）与标量，
+     * 统一提取上游 chat completion 的正文或 reasoning_content。
+     */
+    protected function extractImagePromptMessageText(mixed $value): string
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+        if (is_array($value)) {
+            $text = '';
+            foreach ($value as $part) {
+                if (is_array($part)) {
+                    $candidate = $part['text'] ?? ($part['content'] ?? null);
+                    if (is_string($candidate)) {
+                        $text .= $candidate;
+                    } elseif (is_array($candidate)) {
+                        $text .= $this->extractImagePromptMessageText($candidate);
+                    }
+                } elseif (is_scalar($part)) {
+                    $text .= (string) $part;
+                }
+            }
+
+            return $text;
+        }
+
+        return is_scalar($value) ? (string) $value : '';
+    }
+
+    /**
+     * 上游返回空正文时的可诊断错误：区分“思考阶段耗尽输出额度”“只有思考内容”和“真的没有内容”。
+     */
+    protected function emptyImagePromptContentMessage(string $finishReason, string $reasoning, int $maxTokens): string
+    {
+        $finishReason = trim($finishReason);
+        if (trim($reasoning) !== '') {
+            if ($finishReason === 'length') {
+                return '提示词编译模型在思考阶段用完了输出额度（当前上限 '.$maxTokens.' tokens），没有生成正文；请重试、更换模型，或联系管理员调高生图提示词编译的输出上限';
+            }
+
+            return '提示词编译模型只返回了思考过程，没有生成正文'
+                .($finishReason !== '' ? '（finish_reason: '.$finishReason.'）' : '')
+                .'；请重试或更换模型';
+        }
+
+        return '提示词编译模型没有返回内容'
+            .($finishReason !== '' ? '（finish_reason: '.$finishReason.'）' : '');
+    }
+
+    /**
+     * 写入对话调试器的单次生图提示词编译记录；记录失败不得影响编译结果。
+     *
+     * @param  array<string, mixed>|null  $json
+     */
+    protected function finishImagePromptCallLog(
+        ?ChatModelCallLog $log,
+        string $status,
+        float $startedAt,
+        ?array $json,
+        string $content,
+        string $reasoning,
+        ?string $error,
+        ?object $billed = null,
+    ): void {
+        if (! $log) {
+            return;
+        }
+
+        try {
+            $finishReason = null;
+            $usageTokens = 0;
+            if (is_array($json)) {
+                $rawFinish = $json['choices'][0]['finish_reason'] ?? null;
+                $finishReason = is_scalar($rawFinish) ? (string) $rawFinish : null;
+                if (is_array($json['usage'] ?? null)) {
+                    $usage = $this->billing->normalizeUpstreamUsage($json['usage']);
+                    $usageTokens = (int) $usage['input_tokens'] + (int) $usage['output_tokens'];
+                }
+            }
+
+            $this->callLogger->finish($log, [
+                'status' => $status,
+                'latency_ms' => max(0, (int) round((microtime(true) - $startedAt) * 1000)),
+                'total_tokens' => $billed ? (int) $billed->total_tokens : $usageTokens,
+                'cost' => $billed && $billed->status === 'settled' ? (float) $billed->revenue_usd : null,
+                'finish_reason' => $finishReason !== null && $finishReason !== '' ? mb_substr($finishReason, 0, 64) : null,
+                'output_chars' => mb_strlen($content),
+                'reasoning_chars' => mb_strlen($reasoning),
+                'response_content' => $content !== '' ? $content : null,
+                'response_reasoning' => $reasoning !== '' ? $reasoning : null,
+                'error_message' => $error !== null && $error !== '' ? $error : null,
+                'finished_at' => now(),
+            ]);
+        } catch (Throwable $e) {
+            Log::warning('image_prompt.call_log_finish_failed', ['message' => $e->getMessage(), 'call_log_id' => $log->id]);
         }
     }
 
