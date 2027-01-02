@@ -180,6 +180,7 @@ class MvuService
     /**
      * 把补丁应用到状态副本。在线对话使用宽松模式：路径缺失或 delta 目标不是数值时
      * 记录 warning 并跳过，不让一条坏补丁毁掉整轮回复和其余状态更新。
+     * 角色卡 schema 预置但状态快照尚未包含的性癖经验节点，首次 delta 时按 0 自动创建。
      *
      * @return array{state:array, display:array<string,string>, warnings:array<int,string>, applied:int}
      */
@@ -224,7 +225,15 @@ class MvuService
 
                     case 'delta':
                         $old = $this->getAt($working, $segments, $exists);
-                        if (! $exists || (! is_int($old) && ! is_float($old))) {
+                        $bootstrapped = false;
+                        if (! $exists && $lenient && $this->isKinkExperiencePath($segments)) {
+                            // 角色卡用 Zod 预置了 {经验:0, 等级:0}，但旧状态/首轮快照可能没有这些节点。
+                            // 兼容 MVU 常见的首次 delta 激活：缺省从 0 起算，而不是判成坏补丁。
+                            $this->seedKinkNode($working, $segments);
+                            $old = 0;
+                            $bootstrapped = true;
+                        }
+                        if ((! $exists && ! $bootstrapped) || (! is_int($old) && ! is_float($old))) {
                             $warnings[] = '第 '.($index + 1).' 条 delta 目标不存在或不是数值：'.$path;
 
                             continue 2;
@@ -232,7 +241,7 @@ class MvuService
                         $delta = $operation['value'];
                         $value = $old + $delta;
                         $this->setAt($working, $segments, $value, false);
-                        $this->recordDisplay($display, $segments, $old, true, $value, (string) $delta);
+                        $this->recordDisplay($display, $segments, $old, $exists, $value, (string) $delta);
                         break;
 
                     case 'add':
@@ -453,6 +462,39 @@ class MvuService
         return preg_match('/^(?:0|[1-9]\d*)$/', $segment) ? (int) $segment : null;
     }
 
+    /** @param array<int, string> $segments */
+    private function isKinkExperiencePath(array $segments): bool
+    {
+        return count($segments) === 5
+            && $segments[0] === '主角'
+            && $segments[1] === '快感状态'
+            && $segments[2] === '性癖'
+            && $segments[3] !== ''
+            && $segments[4] === '经验';
+    }
+
+    /**
+     * 补齐角色卡 schema 本来会预置的性癖节点，保留已有字段和兄弟数据。
+     *
+     * @param  array<int, string>  $segments
+     */
+    private function seedKinkNode(array &$root, array $segments): void
+    {
+        $parentSegments = array_slice($segments, 0, -1);
+        $exists = false;
+        $node = $this->getAt($root, $parentSegments, $exists);
+        if (! $exists || ! is_array($node)) {
+            $node = [];
+        }
+        if (! array_key_exists('经验', $node)) {
+            $node['经验'] = 0;
+        }
+        if (! array_key_exists('等级', $node)) {
+            $node['等级'] = 0;
+        }
+        $this->setAt($root, $parentSegments, $node, false);
+    }
+
     /** @param array<int, string> $source @param array<int, string> $destination */
     private function isChildPath(array $source, array $destination): bool
     {
@@ -540,12 +582,10 @@ class MvuService
         $parsed = $this->parse($raw);
 
         if ($mvu !== null && isset($mvu['patches']) && is_array($mvu['patches']) && ! $parsed['has_update']) {
-            $warnings = [];
-            foreach (($mvu['warnings'] ?? []) as $warning) {
-                if (is_string($warning) && $warning !== '') {
-                    $warnings[] = $warning;
-                }
-            }
+            // meta.warnings 记录的是生成当轮的旧代码结果，可能包含已被兼容逻辑解决的
+            // “delta 目标不存在”等应用警告。展示时由 applyPatches 按当前代码重新计算，
+            // 这里只保留真正的解析错误。
+            $parseError = trim((string) ($mvu['parse_error'] ?? ''));
 
             return [
                 'body' => $raw,
@@ -553,7 +593,7 @@ class MvuService
                 'patches' => $mvu['patches'],
                 'has_update' => true,
                 'unclosed' => false,
-                'errors' => array_values(array_unique($warnings)),
+                'errors' => $parseError === '' ? [] : [$parseError],
             ];
         }
 

@@ -177,6 +177,28 @@ TEXT;
         $this->assertStringContainsString('只读变量', $result['warnings'][2]);
     }
 
+    public function test_first_delta_into_preinitialized_kink_experience_bootstraps_schema_node(): void
+    {
+        $service = new MvuService();
+        $result = $service->applyPatches([
+            '主角' => ['快感状态' => ['快感值' => 0, '污染度' => 0]],
+        ], [
+            ['op' => 'delta', 'path' => '/主角/快感状态/性癖/胸部开发/经验', 'value' => 15],
+            ['op' => 'delta', 'path' => '/主角/快感状态/性癖/爱抚&前戏/经验', 'value' => 10],
+            ['op' => 'delta', 'path' => '/主角/快感状态/性癖/胸部开发/经验', 'value' => 5],
+        ]);
+
+        $this->assertSame([], $result['warnings']);
+        $this->assertSame(3, $result['applied']);
+        $kinks = $result['state']['主角']['快感状态']['性癖'];
+        $this->assertSame(20, $kinks['胸部开发']['经验']);
+        $this->assertSame(0, $kinks['胸部开发']['等级']);
+        $this->assertSame(10, $kinks['爱抚&前戏']['经验']);
+        $this->assertSame(0, $kinks['爱抚&前戏']['等级']);
+        $this->assertStringContainsString('15 → 20', $result['display']['主角.快感状态.性癖.胸部开发.经验']);
+        $this->assertStringContainsString('∅ → 10', $result['display']['主角.快感状态.性癖.爱抚&前戏.经验']);
+    }
+
     public function test_strict_mode_throws_for_missing_targets(): void
     {
         $service = new MvuService();

@@ -231,6 +231,46 @@ class ChatMvuIntegrationTest extends TestCase
         $this->assertLessThan($lastUserIndex, $reminderIndex);
     }
 
+    public function test_messages_endpoint_bootstraps_preinitialized_kink_nodes_for_delta(): void
+    {
+        $user = $this->makeUser();
+        Sanctum::actingAs($user);
+        $session = ChatSession::create([
+            'user_id' => $user->id,
+            'title' => '性癖节点兼容测试',
+            'status' => 'active',
+        ]);
+        ChatMessage::create([
+            'session_id' => $session->id,
+            'role' => 'assistant',
+            'content' => '正文。',
+            'status' => 'completed',
+            'meta' => ['mvu' => [
+                'has_update' => true,
+                'analysis' => '测试分析',
+                'patches' => [
+                    ['op' => 'delta', 'path' => '/主角/快感状态/性癖/胸部开发/经验', 'value' => 15],
+                    ['op' => 'delta', 'path' => '/主角/快感状态/性癖/爱抚&前戏/经验', 'value' => 10],
+                ],
+                // 模拟旧版本已写入的过期警告；展示时应按新逻辑重新计算并清掉。
+                'warnings' => [
+                    '第 1 条 delta 目标不存在或不是数值：/主角/快感状态/性癖/胸部开发/经验',
+                    '第 2 条 delta 目标不存在或不是数值：/主角/快感状态/性癖/爱抚&前戏/经验',
+                ],
+                'applied' => 0,
+            ]],
+        ]);
+
+        $this->getJson("/api/v1/chats/{$session->id}/messages")
+            ->assertOk()
+            ->assertJsonPath('data.0.content', '正文。')
+            ->assertJsonPath('data.0.mvu.warnings', [])
+            ->assertJsonPath('data.0.mvu.applied', 2)
+            ->assertJsonPath('data.0.mvu.state_after.主角.快感状态.性癖.胸部开发.经验', 15)
+            ->assertJsonPath('data.0.mvu.state_after.主角.快感状态.性癖.胸部开发.等级', 0)
+            ->assertJsonPath('data.0.mvu.state_after.主角.快感状态.性癖.爱抚&前戏.经验', 10);
+    }
+
     public function test_rebuild_rolls_state_back_after_the_last_assistant_floor_is_deleted(): void
     {
         $user = $this->makeUser();
