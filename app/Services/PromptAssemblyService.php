@@ -10,7 +10,7 @@ use App\Services\MvuService;
 /**
  * 按 SillyTavern 的 prompt_order 模型组装 Chat Completion messages。
  *
- * ST 默认全局顺序（Default.json，character_id = 100000）：
+ * ST 默认全局顺序（Default.json，character_id = 100001）：
  *   main → worldInfoBefore → charDescription → charPersonality → scenario
  *   → enhanceDefinitions(默认关) → nsfw → worldInfoAfter
  *   → dialogueExamples → chatHistory → jailbreak
@@ -137,7 +137,10 @@ class PromptAssemblyService
         return $prompts;
     }
 
-    /** 支持 ST 的 [{character_id, order}, ...] 结构：先按角色 id 匹配，再退回 100000 全局 */
+    /**
+     * 支持 ST 的 [{character_id, order}, ...] 结构。
+     * 匹配顺序：角色专属组 → ST 全局组 100001 → 旧版兼容组 100000 → 第一组。
+     */
     private function resolveOrder(?ModelPreset $preset, $character): array
     {
         if (! $preset || ! is_array($preset->prompt_order) || $preset->prompt_order === []) {
@@ -150,6 +153,14 @@ class PromptAssemblyService
             if ($character) {
                 foreach ($orderData as $list) {
                     if ((string) ($list['character_id'] ?? '') === (string) $character->id) {
+                        $selected = $list;
+                        break;
+                    }
+                }
+            }
+            if (! $selected) {
+                foreach ($orderData as $list) {
+                    if ((string) ($list['character_id'] ?? '') === '100001') {
                         $selected = $list;
                         break;
                     }
@@ -256,23 +267,29 @@ class PromptAssemblyService
     private function injectMvuState(array $messages, array $state): array
     {
         $mvu = app(MvuService::class);
-        if ($mvu->promptState($state) === []) {
-            return $messages;
-        }
-
+        $state = $mvu->promptState($state);
         $stateJson = $mvu->formatPromptState($state);
         $hasStateBlock = false;
-        $hasUpdateInstruction = false;
+        $hasMvuProtocol = false;
+        $hasReminder = false;
         foreach ($messages as $message) {
             $content = (string) ($message['content'] ?? '');
-            if (str_contains($content, '<status_current_variable>') || str_contains($content, $stateJson)) {
+            if (str_contains($content, '<status_current_variable>')
+                || ($state !== [] && str_contains($content, $stateJson))) {
                 $hasStateBlock = true;
             }
-            if (stripos($content, 'UpdateVariable') !== false || str_contains($content, 'mvu_update_reminder')) {
-                $hasUpdateInstruction = true;
+            if (preg_match('/<UpdateVariable\b/i', $content)) {
+                $hasMvuProtocol = true;
+            }
+            if (str_contains($content, '<mvu_update_reminder>')) {
+                $hasMvuProtocol = true;
+                $hasReminder = true;
             }
         }
-        if ($hasStateBlock && $hasUpdateInstruction) {
+        // 协议可能来自角色卡/世界书（提示词里已有 UpdateVariable），但此时状态还没初始化。
+        // 只要存在 MVU 协议，即使状态为空也要补一轮提醒，否则模型在首轮之后不会继续输出变量块。
+        $hasMvuPrompt = $state !== [] || $hasMvuProtocol;
+        if (! $hasMvuPrompt || ($hasStateBlock && $hasReminder)) {
             return $messages;
         }
 
@@ -287,10 +304,10 @@ class PromptAssemblyService
             .'<UpdateVariable><Analysis>…</Analysis><JSONPatch>…</JSONPatch></UpdateVariable>；'
             .'没有字段变化时 JSONPatch 输出空数组。变量块不要混入故事正文。</mvu_update_reminder>';
         $content = '';
-        if (! $hasStateBlock) {
+        if (! $hasStateBlock && $state !== []) {
             $content .= $mvu->promptStateBlock($state)."\n";
         }
-        if (! $hasUpdateInstruction) {
+        if (! $hasReminder) {
             $content .= $reminder;
         }
         array_splice($messages, $position, 0, [[

@@ -113,6 +113,124 @@ class ChatMvuIntegrationTest extends TestCase
         );
     }
 
+    public function test_prompt_assembly_prefers_standard_st_global_order_group(): void
+    {
+        $user = $this->makeUser();
+        $preset = ModelPreset::create([
+            'name' => '顺序组测试',
+            'prompts' => [
+                ['identifier' => 'main', 'role' => 'system', 'content' => '标准顺序组主提示'],
+                ['identifier' => 'format-guard', 'role' => 'system', 'content' => '每轮保留变量系统与状态栏格式'],
+                ['identifier' => 'legacy-only', 'role' => 'system', 'content' => '旧兼容组提示'],
+            ],
+            'prompt_order' => [
+                [
+                    'character_id' => 100000,
+                    'order' => [
+                        ['identifier' => 'main', 'enabled' => true],
+                        ['identifier' => 'legacy-only', 'enabled' => true],
+                    ],
+                ],
+                [
+                    'character_id' => 100001,
+                    'order' => [
+                        ['identifier' => 'main', 'enabled' => true],
+                        ['identifier' => 'format-guard', 'enabled' => true],
+                    ],
+                ],
+            ],
+            'is_public' => true,
+        ]);
+        $session = ChatSession::create([
+            'user_id' => $user->id,
+            'preset_id' => $preset->id,
+            'title' => '标准全局顺序组',
+            'status' => 'active',
+        ]);
+
+        $text = collect(app(PromptAssemblyService::class)->build($session))->pluck('content')->implode("\n");
+
+        $this->assertStringContainsString('每轮保留变量系统与状态栏格式', $text);
+        $this->assertStringNotContainsString('旧兼容组提示', $text);
+    }
+
+    public function test_prompt_assembly_falls_back_to_legacy_global_order_group(): void
+    {
+        $user = $this->makeUser();
+        $preset = ModelPreset::create([
+            'name' => '旧顺序组兼容测试',
+            'prompts' => [
+                ['identifier' => 'main', 'role' => 'system', 'content' => '旧全局组主提示'],
+                ['identifier' => 'legacy-only', 'role' => 'system', 'content' => '旧兼容组提示'],
+            ],
+            'prompt_order' => [[
+                'character_id' => 100000,
+                'order' => [
+                    ['identifier' => 'main', 'enabled' => true],
+                    ['identifier' => 'legacy-only', 'enabled' => true],
+                ],
+            ]],
+            'is_public' => true,
+        ]);
+        $session = ChatSession::create([
+            'user_id' => $user->id,
+            'preset_id' => $preset->id,
+            'title' => '旧全局顺序组',
+            'status' => 'active',
+        ]);
+
+        $text = collect(app(PromptAssemblyService::class)->build($session))->pluck('content')->implode("\n");
+
+        $this->assertStringContainsString('旧兼容组提示', $text);
+    }
+
+    public function test_prompt_assembly_injects_update_reminder_before_any_state_exists(): void
+    {
+        $user = $this->makeUser();
+        $preset = ModelPreset::create([
+            'name' => '空状态 MVU 测试',
+            'prompts' => [
+                ['identifier' => 'main', 'role' => 'system', 'content' => "角色主规则\nconst stat = getvar('stat_data') || {};"],
+                ['identifier' => 'mvu-rules', 'role' => 'system', 'content' => '每轮正文后必须输出 <UpdateVariable> 变量块。'],
+            ],
+            'prompt_order' => [[
+                'character_id' => 100001,
+                'order' => [
+                    ['identifier' => 'main', 'enabled' => true],
+                    ['identifier' => 'mvu-rules', 'enabled' => true],
+                    ['identifier' => 'chatHistory', 'enabled' => true],
+                ],
+            ]],
+            'is_public' => true,
+        ]);
+        $session = ChatSession::create([
+            'user_id' => $user->id,
+            'preset_id' => $preset->id,
+            'title' => '空状态 MVU',
+            'status' => 'active',
+        ]);
+        ChatMessage::create([
+            'session_id' => $session->id,
+            'role' => 'user',
+            'content' => '开始',
+            'status' => 'completed',
+        ]);
+
+        $messages = app(PromptAssemblyService::class)->build($session);
+        $systemText = collect($messages)->where('role', 'system')->pluck('content')->implode("\n");
+        $lastUserIndex = collect($messages)->search(
+            fn (array $message): bool => $message['role'] === 'user' && $message['content'] === '开始'
+        );
+        $reminderIndex = collect($messages)->search(
+            fn (array $message): bool => str_contains((string) $message['content'], '<mvu_update_reminder>')
+        );
+
+        $this->assertStringContainsString('<mvu_update_reminder>', $systemText);
+        $this->assertStringNotContainsString('<status_current_variable>', $systemText);
+        $this->assertNotFalse($reminderIndex);
+        $this->assertLessThan($lastUserIndex, $reminderIndex);
+    }
+
     public function test_rebuild_rolls_state_back_after_the_last_assistant_floor_is_deleted(): void
     {
         $user = $this->makeUser();
