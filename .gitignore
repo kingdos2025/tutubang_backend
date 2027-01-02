@@ -26,3 +26,9 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+/scripts/autostart.vbs
+/scripts/start-dev.bat
+/scripts/start-dev.ps1
+/scripts/stop-dev.bat
+/scripts/stop-dev.ps1
+/storage/certs/cacert.pem

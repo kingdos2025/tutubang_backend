@@ -1,0 +1,17 @@
+{
+  "assemble": ["prefix", "rule", "suffix", "service"],
+  "rule": "auto",
+  "files": {
+    "prefix": [
+      "prefix.txt"
+    ],
+    "rule": {
+      "auto": "rule-auto.txt",
+      "1p": "rule-1p.txt"
+    },
+    "suffix": [
+      "suffix.txt"
+    ],
+    "service": "service.txt"
+  }
+}
