@@ -50,6 +50,7 @@ class ImagePromptCompileTest extends TestCase
         $this->assertStringContainsString('本次固定尺度', $systemPrompt);
         $this->assertStringContainsString('本次编译固定为 '.$lock['label'], $systemPrompt);
         $this->assertStringContainsString('画面尺度：'.$lock['label'], $userPrompt);
+        $this->assertStringNotContainsString('角色档案', $userPrompt);
         $this->assertStringNotContainsString('第一人称铁律', $systemPrompt);
         $this->assertStringNotContainsString('RENDER_PIPELINE_DAEMON', $systemPrompt);
         $this->assertFileExists(resource_path('prompts/image/rule-auto.txt'));
@@ -151,6 +152,58 @@ class ImagePromptCompileTest extends TestCase
         $this->assertStringContainsString('rainy window', $prompt);
         $this->assertStringNotContainsString('cafe', $prompt);
         $this->assertStringNotContainsString(' | ', $prompt);
+    }
+
+    public function test_character_dossier_is_added_to_the_compile_prompt_when_present(): void
+    {
+        [$user, $session, $message] = $this->makeCompileFixture();
+        $message->update([
+            'meta' => ['mvu' => [
+                'has_update' => true,
+                'analysis' => '换装',
+                'patches' => [
+                    ['op' => 'replace', 'path' => '/主角/姓名', 'value' => '雨宫灯'],
+                    ['op' => 'replace', 'path' => '/主角/服装', 'value' => '白色衬衫'],
+                    ['op' => 'replace', 'path' => '/主角/地点', 'value' => '雨夜窗边'],
+                ],
+                'warnings' => [],
+                'applied' => 3,
+            ]],
+        ]);
+        ChatMessage::create([
+            'session_id' => $session->id,
+            'user_id' => $user->id,
+            'role' => 'assistant',
+            'content' => '后来她换上了外套。',
+            'status' => 'completed',
+            'meta' => ['mvu' => [
+                'has_update' => true,
+                'analysis' => '再换装',
+                'patches' => [
+                    ['op' => 'replace', 'path' => '/主角/服装', 'value' => '黑色外套'],
+                ],
+                'warnings' => [],
+                'applied' => 1,
+            ]],
+        ]);
+
+        Http::fake([
+            'https://gnai.rbq.my/chat/completions' => Http::response($this->compileResponse(
+                '{"prompt":"anime girl, white blouse","negative":"lowres","summary":"窗边"}'
+            )),
+        ]);
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/v1/chats/{$session->id}/messages/{$message->id}/image/prompt", [
+            'style' => 'anime',
+        ])->assertOk();
+
+        $userPrompt = (string) (Http::recorded()[0][0]->data()['messages'][1]['content'] ?? '');
+        $this->assertStringContainsString('角色档案', $userPrompt);
+        $this->assertStringContainsString('雨宫灯', $userPrompt);
+        $this->assertStringContainsString('白色衬衫', $userPrompt);
+        $this->assertStringContainsString('雨夜窗边', $userPrompt);
+        $this->assertStringNotContainsString('黑色外套', $userPrompt);
     }
 
     public function test_invalid_json_output_is_retried_once_without_creating_two_charges(): void

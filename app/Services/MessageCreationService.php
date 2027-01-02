@@ -365,6 +365,7 @@ class MessageCreationService
             $appearance = mb_substr($appearance, 0, 1800);
         }
 
+        $mvu = app(MvuService::class);
         $recent = $session->messages()
             ->where('id', '<=', $message->id)
             ->orderByDesc('id')
@@ -373,7 +374,8 @@ class MessageCreationService
             ->reverse();
         $contextLines = [];
         foreach ($recent as $item) {
-            $text = preg_replace('/\s+/u', ' ', (string) $item->content) ?? (string) $item->content;
+            $body = $item->role === 'assistant' ? $mvu->messageBody($item) : (string) $item->content;
+            $text = preg_replace('/\s+/u', ' ', $body) ?? $body;
             $limit = (int) $item->id === (int) $message->id ? 2000 : 800;
             if (mb_strlen($text) > $limit) {
                 $text = mb_substr($text, 0, $limit).'…';
@@ -383,13 +385,15 @@ class MessageCreationService
 
         $systemPrompt = $this->imagePromptSystemPrompt($rating);
 
-        $storyBody = trim((string) $message->content);
+        $storyBody = trim($mvu->messageBody($message));
         if (mb_strlen($storyBody) > 2000) {
             $storyBody = mb_substr($storyBody, 0, 2000);
         }
 
+        $dossier = $this->imagePromptCharacterDossier($session, $message);
         $userContent = "角色名：".($character?->name ?: '未命名角色')."\n"
             ."角色外观锚点：".($appearance !== '' ? $appearance : '未提供，请仅从目标片段中提取可见外观')."\n"
+            .($dossier !== '' ? "角色档案（当前可见状态，画面中的服装、身体、地点与物品须与此一致）：\n".$dossier."\n" : '')
             ."画风要求：".self::IMAGE_PROMPT_STYLES[$style]."\n"
             ."画面尺度：".self::IMAGE_PROMPT_RATING_LABELS[$rating].'（rating="'.$rating.'"）。'.self::IMAGE_PROMPT_RATINGS[$rating]."必须按该档输出，不得自行升降档。\n"
             ."用户补充要求：".($hint !== '' ? $hint : '无')."\n"
@@ -588,6 +592,29 @@ class MessageCreationService
             }
             throw new CreationException('生图提示词编译失败：'.mb_substr($e->getMessage(), 0, 500), 502);
         }
+    }
+
+    /**
+     * 目标消息当时的角色档案。角色卡有 MVU 初始变量，或会话已经累积出状态时才会返回内容。
+     */
+    protected function imagePromptCharacterDossier(ChatSession $session, ChatMessage $message): string
+    {
+        $mvu = app(MvuService::class);
+        $history = $session->messages()
+            ->where('id', '<=', $message->id)
+            ->orderBy('id')
+            ->get();
+        $state = $mvu->replaySession($session, $history)['state'];
+        if ($mvu->promptState($state) === []) {
+            return '';
+        }
+
+        $text = $mvu->formatPromptState($state);
+        if (mb_strlen($text) > 2500) {
+            $text = mb_substr($text, 0, 2500).'…';
+        }
+
+        return $text;
     }
 
     protected function imagePromptSystemPrompt(?string $rating = null): string
