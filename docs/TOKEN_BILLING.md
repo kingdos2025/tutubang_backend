@@ -19,12 +19,12 @@
   - 例：输入 token 原始积分 24.5 → `24.5 + 500 = 524.5` → 按 100 向上取整，扣 600 积分
   - 输入 token 优先取已收到的上游 usage；未收到时用发送给模型的 messages 保守估算（按输入收费价，无缓存信息时按未缓存输入价）
   - 已产生的部分正文 / 推理仍保存到消息以便查看，但不计入超时扣点
-- 调用前只估算正常用量报价用于额度校验，**不冻结任何资金**，也**不**提前把 500 超时罚金算进预计额；仅当真的超时结算时才按上面的公式扣款，实际扣款优先用可用余额、再走小额透支
+- 调用前只检查当前实际可用积分是否为正、是否有未结清欠款，**不冻结任何资金**，也不按最大输出 token 预估积分拦截文字生成；固定单价的生图 / 语音仍校验本次成本的可覆盖范围。仅当真的超时结算时才按上面的公式扣款，实际扣款优先用可用余额、再走小额透支
   - 翻译（同一对话模型）同步使用 180 秒总时限与相同超时计费规则
   - 计费审计记录 `usage_source=timeout`，`error` 写明超时原因；前端对话会收到错误事件并展示
 - 小额透支（2026-12-22 起，`overdraft_limit_points=500` = $0.05）：
-  - **调用期间不冻结资金**：不写 `wallet_accounts.locked_coins / locked_diamonds`，不增加 `coin_lots.locked_amount`，不扣余额；调用前只计算正常输入估算 + `max_tokens` 输出估算（按新口径）并检查「当前可用余额 + 剩余透支额度 - 在途预计敞口」是否足够（仍要求至少有正积分余额），不足则拒绝且不调用上游、不生成计费记录。
-  - 在途记录把预计消耗写入 `ai_billing_records.estimated_points` 仅作并发敞口控制（防止同一份余额被多个并发请求重复透支），不是资金冻结；`held_coins / held_diamonds / held_credit_points` 新记录均为 0（旧列仅用于兼容历史记录）。
+  - **调用期间不冻结资金**：不写 `wallet_accounts.locked_coins / locked_diamonds`，不增加 `coin_lots.locked_amount`，不扣余额；文字生成只要求当前实际可用积分 > 0 且无透支欠款，不按 `max_tokens` 预估值拦截，也不生成预估敞口。
+  - 固定单价的生图 / 语音仍按本次固定成本校验「可用余额 + 剩余透支额度 ≥ 本次成本」，在途记录将固定成本写入 `ai_billing_records.estimated_points` 仅作并发透支保护；文字生成的待结算记录 `estimated_points=0`，不参与额度拦截。`held_coins / held_diamonds / held_credit_points` 新记录均为 0（旧列仅用于兼容历史记录）。
   - 回复完成后按真实 usage 结算：直接从可用金币批次（FEFO）→ 可用钻石扣除；超过可用余额的部分记入 `wallet_accounts.billing_debt`（`ai_billing_records.overdraft_points`），单次最多 500，超过额度才记 `uncovered_points`。
   - 有未结清 `billing_debt` 时暂停新的 AI 调用并给出明确提示；充值 / 签到 / 任务奖励 / 后台调增到账时自动抵扣欠款（`WalletService::credit` → `BillingService::settleDebtForUser`），查看 `/wallet` 或发起新调用前也会自动抵扣；抵扣写钱包流水（“AI 计费 · 透支欠款抵扣”）。
   - 抵扣顺序同消费：金币批次 FEFO → 钻石；透支仅作尾部兜底，不得用于规避余额为 0 的账号风控起点。
@@ -48,8 +48,8 @@
 
 ## 调用校验 → 按实际用量结算（不冻结资金）
 
-- 调用前根据输入估算与 `max_tokens` 按 `÷5` 口径计算预计消耗，仅做额度校验：需要当前正积分余额，且 `可用余额 + 500 透支额度 - 在途预计敞口` 足以覆盖预计消耗；不锁定/扣减任何金币批次、钻石或钱包字段，只创建 `status=held` 的待结算审计记录并写 `estimated_points`。预计不足才拒绝，不调用上游。
-- 成功返回后按上游真实 usage 结算：`applySettlement` 直接从当前可用金币批次（FEFO）→ 可用钻石扣除实际积分，仍不足的进入 `overdraft_points`（钱包 `billing_debt`，最多 500）；超过透支额度的部分才记入 `uncovered_points` 审计。扣款前钱包余额/可用积分始终完整可用，结算时才减少。
+- 调用前只检查当前实际可用积分 > 0 且无透支欠款。文字生成（对话 / 重新生成、翻译、提示词编译等）不按 `messages + max_tokens` 预估积分拦截，也不写预估敞口；固定单价的生图 / TTS 仍按本次实际单价校验可用余额 + 透支额度。两种路径都不锁定/扣减任何金币批次、钻石或钱包字段，只创建 `status=held` 的待结算审计记录。
+- 文字生成的待结算记录 `estimated_points=0`；固定成本媒体记录保存本次成本，仅用于并发生图 / 语音的透支额度保护。成功返回后按上游真实 usage 结算：`applySettlement` 直接从当前可用金币批次（FEFO）→ 可用钻石扣除实际积分，仍不足的进入 `overdraft_points`（钱包 `billing_debt`，最多 500）；超过透支额度的部分才记入 `uncovered_points` 审计。扣款前钱包余额/可用积分始终完整可用，结算时才减少。
 - 上游失败 / 取消且无输出：仅把待结算记录置为 `released`，无资金扣减/退回（因为从未冻结）；部分输出或流式取消：按真实 usage（缺失时按估算并标记 `estimated`）直接结算。
 - 对话与重新生成：OpenAI 兼容 SSE 请求带 `stream_options.include_usage=true`，读取最终 usage 块；无 usage 时使用保守估算。
 - 翻译、配图、配语音（消息级创作与直接生成接口）均接入同一无冻结校验 / 结算流程。
@@ -72,6 +72,12 @@
 - `token_points_divisor=5`、`point_step=100`、`minimum_points=100`、`overdraft_limit_points=500`（均在 `config/billing.php`，可按环境覆盖）；快照写入 `token_points_divisor` / `point_step` / `minimum_points`，旧冻结记录按旧口径结算。
 - 取消资金冻结（`58df34b`）：`createHold` 只写入 `estimated_points` 预计敞口并做额度校验，不修改 `locked_coins / locked_diamonds / coin_lots.locked_amount`、不写 held 金额；回复成功后直接按实际 usage 从可用余额扣款，不足进入 `overdraft_points`（≤500 欠款）。进行中短会话预计敞口：MiniMax-M3.1-Flash 200 积分、DeepSeek-Flash 300 积分（随上下文和 `max_tokens` 变化），仅占并发校验，钱包余额不变。
 - 生产 API 回归 52/52 通过：请求进行中轮询 `/wallet` 4 次采样可用积分仍为 500、`locked_diamonds=0`、`locked_coins=0`、`available_points=500`；结算后才扣 100（余额 500→400）。DeepSeek 短消息输入 100 / 输出 179 tokens，加权 244.8 → 48.96 → 实扣 100；MiniMax-M3.1 短消息 31.47 → 4.974 → 100，`estimated_points=200` 且 `held_*` 全 0。用户 B 初始 100 积分发送长消息（预计 600，仍不冻结）：实际输入 2501 / 输出 37，加权 794.7 → 158.94 → 200，结算 100 钻石 + 100 透支欠款；欠款期间拦截且不新增记录；充值 500 自动抵扣 100 剩 400；超长消息预计 1400 > 可用 400 + 透支 500 被拦截（新文案“本次预计最多需消耗…剩余可透支额度 500 积分，还差 500 积分”，无“冻结/预授权”），余额 400 不变、无欠款、无新记录；结清后短消息原始 9.3 → 100，余额 400→300。测试临时用户/角色/会话已清理。
+
+## 2027-01-02 文字生成额度校验调整
+
+- 文字生成不再按最大输出 token 预估“最多需消耗”拦截：只要当前实际可用积分大于 0 且没有透支欠款，就可以发送；完成后按真实 usage 结算，余额不足部分按 500 透支额度进入欠款，超过部分才记 `uncovered_points`。
+- 文字生成待结算记录 `estimated_points=0`，不参与并发额度占用；固定单价的生图 / 语音保留“可用余额 + 透支额度 ≥ 本次成本”的校验，提示文案改为“本次需要 X 积分…”。
+- 自动化测试 `TokenBillingAllowanceTest` 4 项通过：大 `max_tokens` 不拦截正余额文字生成、按实际 usage 扣费、可用积分为 0 仍拦截、固定单价生图余额不足仍拦截。
 
 ## MiniMax 官方定价落库（2026-12-21）
 

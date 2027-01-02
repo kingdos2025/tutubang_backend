@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
- * AI 用量计费：后台最终收费价 → 调用前预计敞口校验（不冻结余额）→ 按真实用量从可用积分/小额透支结算。
+ * AI 用量计费：后台最终收费价 → 调用前余额校验（不冻结余额，文字生成不按预估消耗拦截）→ 按真实用量从可用积分/小额透支结算。
  *
  * 口径：
  *  - US$1 = 10,000 点；1 点 = 1 钻石 = 1 金币的消费购买力；
@@ -346,23 +346,11 @@ class BillingService
             throw new BillingException('计费类型不匹配', 500);
         }
         $snapshot = $this->snapshotForPrice($price);
-        $inputEstimate = $this->estimateMessagesTokens($messages);
-        $maxOutputTokens = max(1, $maxOutputTokens);
-        $quote = $this->tokenQuote(
-            (float) $snapshot['input_price_usd'],
-            (float) $snapshot['cache_read_price_usd'],
-            (float) $snapshot['cache_write_price_usd'],
-            (float) $snapshot['output_price_usd'],
-            $inputEstimate,
-            $maxOutputTokens,
-        );
-        // 只估算正常请求的预计用量；不冻结资金，超时罚金仅在真的超时结算时收取（不足部分走透支额度）。
-        $holdPoints = max($this->minimumPoints(), $quote['rounded_points']);
 
-        return $this->createHold($user, $price, $holdPoints, $purpose, $requestKey, $context, $snapshot, [
-            'usage_source' => 'estimated',
-            'input_tokens' => $inputEstimate,
-        ]);
+        // 文字生成长度无法可靠预估，不能按 messages + max_output_tokens 算出的“最多消耗”拦截；
+        // 只校验当前可用积分大于 0，完成后按真实 usage（缺失时再估算）结算。
+        // $messages / $maxOutputTokens 保留在签名中兼容调用方，不再参与调用前拦截。
+        return $this->createHold($user, $price, 0, $purpose, $requestKey, $context, $snapshot, [], false);
     }
 
     public function holdMediaUsage(
@@ -398,8 +386,9 @@ class BillingService
         array $context,
         array $snapshot,
         array $initialFields = [],
+        bool $requireFullCoverage = true,
     ): AiBillingRecord {
-        return DB::transaction(function () use ($user, $price, $points, $purpose, $requestKey, $context, $snapshot, $initialFields): AiBillingRecord {
+        return DB::transaction(function () use ($user, $price, $points, $purpose, $requestKey, $context, $snapshot, $initialFields, $requireFullCoverage): AiBillingRecord {
             $existing = AiBillingRecord::where('request_key', $requestKey)->lockForUpdate()->first();
             if ($existing) {
                 return $existing;
@@ -444,24 +433,27 @@ class BillingService
                 );
             }
 
-            // 不冻结任何金币/钻石/批次：只在途记录保存预计敞口，防止并发请求把透支额度用超
-            $creditLimit = $this->overdraftLimitPoints();
-            $activeExposure = 0;
-            $activeRows = AiBillingRecord::query()
-                ->where('user_id', $user->id)
-                ->where('status', 'held')
-                ->get(['estimated_points', 'held_credit_points']);
-            foreach ($activeRows as $activeRow) {
-                // 新记录用 estimated_points；兼容旧版仍有冻结的 held_credit_points 在途记录
-                $activeExposure += max((int) $activeRow->estimated_points, (int) $activeRow->held_credit_points);
-            }
-            $creditRoom = max(0, $creditLimit - (int) ($wallet->billing_debt ?? 0) - $activeExposure);
-            if ($availableTotal + $creditRoom < $points) {
-                $short = $points - $availableTotal - $creditRoom;
-                throw new BillingException(
-                    "可用积分不足：本次预计最多需消耗 {$points} 积分，当前可用 {$availableTotal} 积分，剩余可透支额度 {$creditRoom} 积分，还差 {$short} 积分。请充值或完成任务领取积分后再试。",
-                    402,
-                );
+            // 文字生成不按预估积分拦截；固定单价的生图 / 语音仍按本次实际单价校验可覆盖范围。
+            // 不冻结任何金币/钻石/批次，仅用固定成本在途记录保护并发透支额度。
+            if ($requireFullCoverage) {
+                $creditLimit = $this->overdraftLimitPoints();
+                $activeExposure = 0;
+                $activeRows = AiBillingRecord::query()
+                    ->where('user_id', $user->id)
+                    ->where('status', 'held')
+                    ->get(['estimated_points', 'held_credit_points']);
+                foreach ($activeRows as $activeRow) {
+                    // 新记录用 estimated_points；兼容旧版仍有冻结的 held_credit_points 在途记录
+                    $activeExposure += max((int) $activeRow->estimated_points, (int) $activeRow->held_credit_points);
+                }
+                $creditRoom = max(0, $creditLimit - (int) ($wallet->billing_debt ?? 0) - $activeExposure);
+                if ($availableTotal + $creditRoom < $points) {
+                    $short = $points - $availableTotal - $creditRoom;
+                    throw new BillingException(
+                        "可用积分不足：本次需要 {$points} 积分，当前可用 {$availableTotal} 积分，剩余可透支额度 {$creditRoom} 积分，还差 {$short} 积分。请充值或完成任务领取积分后再试。",
+                        402,
+                    );
+                }
             }
 
             // 仅创建待结算审计记录：不写 locked_coins / locked_diamonds / CoinLot.locked_amount，不扣任何余额
